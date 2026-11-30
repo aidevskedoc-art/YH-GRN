@@ -16,6 +16,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api/client.js';
 import Sheet from '../components/Sheet.jsx';
 import Loading from '../components/Loading.jsx';
+import TableFrame from '../components/TableFrame.jsx';
 import PasswordField from '../components/PasswordField.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import { IconKey, IconPencil, IconPlus, IconShield, IconTrash, IconUsers } from '../components/icons.jsx';
@@ -587,7 +588,10 @@ export default function Users() {
 
       {error && <div className="alert alert--error">{error}</div>}
 
-      <div className="table-wrap">
+      {/* With the loader over it while the accounts are read again, after a
+          save. See TableFrame. Not the sticky box: it scrolls with the page,
+          as it always has. */}
+      <TableFrame loading={loading} sticky={false}>
         <table className="table">
           <thead>
             <tr>
@@ -767,7 +771,7 @@ export default function Users() {
             })}
           </tbody>
         </table>
-      </div>
+      </TableFrame>
 
       <p className="table__note">
         <IconUsers size={14} /> Deactivating is checked on every request, not only at sign-in, so an

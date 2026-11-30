@@ -17,6 +17,7 @@ import PharmacyUpload from './pages/PharmacyUpload.jsx';
 import PharmacyConfig from './pages/PharmacyConfig.jsx';
 import PharmacyResults from './pages/PharmacyResults.jsx';
 import PharmacyAccounts from './pages/PharmacyAccounts.jsx';
+import Documentation from './pages/Documentation.jsx';
 import {
   CSD_GRANTS,
   OP_PHARMACY_BASE,
@@ -153,9 +154,9 @@ export default function App() {
           );
         })}
         {/* Every vendor the HIS vendor master has ever listed, once each, with
-            its latest details -- filled by each HIS vs FOCUS Reco. The Vendor
-            Reco dropdown's first screen, read-only, with its own grant (see
-            server/src/routes/vendorMaster.js). */}
+            its latest details -- filled by each HIS vs FOCUS Reco, and
+            correctable on the screen. The Vendor Reco dropdown's first screen,
+            with its own grant (see server/src/routes/vendorMaster.js). */}
         <Route
           path="/vendor-master"
           element={
@@ -193,6 +194,10 @@ export default function App() {
             </ProtectedRoute>
           }
         />
+        {/* How every screen works and what its columns mean. Behind sign-in
+            only, no grant: it reads nothing from the API, and an account
+            should be able to read about a screen before it is given one. */}
+        <Route path="/documentation" element={<Documentation />} />
       </Route>
 
       {/* An unknown address goes to Results, and the guard above forwards from

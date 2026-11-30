@@ -33,7 +33,7 @@ import multer from 'multer';
 import { config } from '../config/env.js';
 import { query, withTransaction } from '../db/pool.js';
 import { requireAuth, requireScreen } from '../middleware/auth.js';
-import { asyncHandler } from '../middleware/error.js';
+import { asyncHandler, tablesNotMigrated } from '../middleware/error.js';
 import { readVendorMaster, readAccountMaster, ExcelFormatError } from '../services/excelParser.js';
 import { reconcileMsme, FIELDS, FIELD_KEYS, STATUS, STORED_STATUSES } from '../services/msmeReco.js';
 import { bulkInsert } from '../services/ingest.js';
@@ -617,3 +617,8 @@ msmeRecoRouter.get(
     });
   }),
 );
+
+// An HIS file is applied to the Vendor Master, which reads vendor_master.edits:
+// before `npm run migrate` has added it, an upload says so rather than
+// "Something went wrong".
+msmeRecoRouter.use(tablesNotMigrated('The Vendor Master tables'));

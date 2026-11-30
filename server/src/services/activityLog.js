@@ -49,6 +49,9 @@ export const ACTIONS = {
   ACCOUNTS_FORWARD: { label: 'Accounts forwarded', category: 'ACCOUNTS' },
   CSD_DATES: { label: 'Corrected CSD dates', category: 'DATES' },
   AGEING_DATES: { label: 'Corrected stage dates', category: 'DATES' },
+  // Cheque No, Cheque Date or PaymentDocNo typed over on an Accounts row --
+  // PATCH /api/ageing/:id/cheque in routes/results.js.
+  CHEQUE_EDIT: { label: 'Edited cheque details', category: 'DATES' },
   USER_CREATE: { label: 'Created user', category: 'USERS' },
   USER_UPDATE: { label: 'Updated user', category: 'USERS' },
   USER_PASSWORD: { label: 'Reset password', category: 'USERS' },
@@ -76,6 +79,8 @@ export const ACTIONS = {
   PH_CSD_DELETE: { label: 'Deleted pharmacy CSD record', category: 'CSD', pharmacy: true },
   // ...and a stamp's day put right from the pharmacy GRN age report.
   PH_CSD_DATES: { label: 'Corrected pharmacy CSD dates', category: 'DATES', pharmacy: true },
+  // ...and its cheque details typed over on Ph-Accounts -- routes/phAgeing.js.
+  PH_CHEQUE_EDIT: { label: 'Edited pharmacy cheque details', category: 'DATES', pharmacy: true },
   // ...and its Records filing -- routes/phRecords.js.
   PH_RECORDS_SEND: { label: 'Sent pharmacy GRN to Records', category: 'RECORDS', pharmacy: true },
   PH_RECORDS_TAKE_BACK: { label: 'Took pharmacy GRN back from Records', category: 'RECORDS', pharmacy: true },
@@ -89,7 +94,8 @@ export const ACTIONS = {
   // No longer written -- a reco run cannot be deleted now -- but kept so the
   // entries logged while it could still read as what they were.
   MSME_RECO_DELETE: { label: 'Deleted HIS vs FOCUS reco', category: 'MSME' },
-  // Supply Type or Inter picked on the Vendor Master screen.
+  // Anything changed on the Vendor Master screen: Supply Type or Inter picked,
+  // the Address saved, or a row's values edited -- one entry per save.
   VENDOR_UPDATE: { label: 'Updated vendor', category: 'VENDOR_MASTER' },
   // No longer written -- VENDOR_UPDATE covers Supply Type now, with Inter --
   // but kept so the entries logged before it read as what they were.

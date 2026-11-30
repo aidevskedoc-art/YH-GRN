@@ -1,12 +1,15 @@
 import express from 'express';
-import { query } from '../db/pool.js';
+import { query, withTransaction } from '../db/pool.js';
 import { requireAuth, requireAdmin, requireScreen } from '../middleware/auth.js';
-import { asyncHandler } from '../middleware/error.js';
+import { asyncHandler, tablesNotMigrated } from '../middleware/error.js';
 import { STATUS } from '../services/reconcile.js';
 import {
   gapsFor,
   summarise,
   dataQuality,
+  ageBuckets,
+  ageSpanParams,
+  inAgeBucket,
   HOSPITAL_CHAIN,
   HOSPITAL_DIRECT_CHAIN,
 } from '../services/turnaround.js';
@@ -19,6 +22,7 @@ import {
   RECEIVE_REJECTED,
 } from '../services/csdSteps.js';
 import { normKey } from '../services/normalize.js';
+import { ageingIsGrnsSql } from '../services/ingest.js';
 import {
   branchScope,
   bankAccountScope,
@@ -28,6 +32,18 @@ import {
 } from '../services/branchScope.js';
 import { branchFor } from '../config/screens.js';
 import { logActivity } from '../services/activityLog.js';
+import {
+  chequeEditsJoin,
+  chequeChanges,
+  chequeSnapshot,
+  describeChequeChanges,
+  isChequePrepared,
+  KEEP_ONE,
+  mapChequeEdit,
+  NOT_IN_ACCOUNTS,
+  NOT_PREPARED,
+  parseChequeDetails,
+} from '../services/chequeEdits.js';
 import {
   SUPPLY_TYPE_CHOICES,
   msmeFilter,
@@ -139,10 +155,11 @@ const CSD_STAGES = ['QUEUED', 'RECEIVED', 'APPROVED', 'REJECTED'];
 const BRANCH_SCOPE = branchScope({ divisionCode: 'a.division_code', location: 'g.location' });
 
 /**
- * The Location dropdown, as a clause. One configured branch, read off the same
- * two columns the scope above reads -- see branchPick. Applied beside
- * BRANCH_SCOPE rather than instead of it, so choosing a location narrows what
- * the tick boxes allow and can never widen it.
+ * The Location picker, as a clause. The configured branches ticked in it --
+ * one or several, a `location` parameter each -- read off the same two columns
+ * the scope above reads; see branchPick. Applied beside BRANCH_SCOPE rather
+ * than instead of it, so choosing locations narrows what the tick boxes allow
+ * and can never widen it.
  */
 const LOCATION_FILTER = branchPick({ divisionCode: 'a.division_code', location: 'g.location' });
 
@@ -334,13 +351,15 @@ const CHEQUE_COLUMNS = `
 /* --------------------------------------------------------------------------
    The Status column, as a filter.
 
-   Every value that column can say -- Cheque cleared, the four CSD stages,
-   Accounts' own two hand-back steps, the five places Accounts can send a GRN
-   on to, Sent to Records -- is an Action dropdown option (see ACTIONS below),
-   so that picking one asks for the rows showing it rather than for some
-   adjacent idea a reader has to translate. `progress`, which the cards and the
-   Status dropdown set, reads the same map: the Status dropdown offers only the
-   cheque three, and the CSD and Accounts cards name their own keys.
+   Every value that column can say -- the four CSD stages, Accounts' own two
+   hand-back steps, the five places Accounts can send a GRN on to, Sent to
+   Records -- is an Action dropdown option (see ACTIONS below), so that picking
+   one asks for the rows showing it rather than for some adjacent idea a
+   reader has to translate. Its answers about the cheque and the bank -- Cheque
+   cleared, Uncleared and Stale -- are the Cheque Prepared section's cards
+   instead (`clearance`, see CLEARANCE_KEYS below). `progress`, which the cards
+   and the Status dropdown set, reads the same map: the Status dropdown offers
+   only the cheque cards' keys, and the CSD and Accounts cards name their own.
 
    The buckets overlap on purpose, because the column does. A GRN whose cheque
    cleared while it was sitting at CSD shows "Cheque cleared" with its stage
@@ -383,19 +402,21 @@ const NO_CHEQUE =
  * register rows counts -- the register repeats a GRN across a split invoice,
  * and every such row comes from the same upload (see clearBpadRecordsFor).
  *
- * `vendorCodeSql` and `grnKeySql` name the GRN's vendor code and GRN number key
- * in whichever query asks.
+ * `vendorCodeSql`, `grnKeySql` and `unitKeySql` name the GRN's vendor code,
+ * GRN number key and Location key in whichever query asks -- the register rows
+ * being the GRN's own, not another branch's GRN of the same number.
  */
-function chequeExemptSql(vendorCodeSql, grnKeySql) {
+function chequeExemptSql(vendorCodeSql, grnKeySql, unitKeySql) {
   return `(COALESCE(${vendorInter(vendorCodeSql)} = 'YES', FALSE)
       OR EXISTS (
         SELECT 1 FROM bpad_records cx
          WHERE cx.grn_no_key = ${grnKeySql}
+           AND cx.unit_key = ${unitKeySql}
            AND upper(btrim(cx.pending_with_dept)) = 'ACCOUNTS'
            AND cx.pending_with_user ILIKE '%cash%'))`;
 }
 
-const CHEQUE_EXEMPT = chequeExemptSql('g.vendor_code', 'g.dpr_no_key');
+const CHEQUE_EXEMPT = chequeExemptSql('g.vendor_code', 'g.dpr_no_key', 'g.unit_key');
 
 const PROGRESS = {
   CLEARED: `${CHEQUE_CLEARED_ON} IS NOT NULL`,
@@ -470,11 +491,12 @@ const PROGRESS_KEYS = Object.keys(PROGRESS);
 
 /**
  * The values the Action filter takes: where a row stands in its own journey --
- * ready for CSD, at CSD, back with Accounts, forwarded on, filed, cleared.
- * Every PROGRESS key but the cheque three, which are the cards' question
+ * ready for CSD, at CSD, back with Accounts, forwarded on, filed.
+ * Every PROGRESS key but the cheque cards' four, which are the cards' question
  * (whether a cheque exists at all) rather than a place the row has got to, and
  * NOT_SENT, which the dropdown does not offer: SEND_TO_CSD below is the part
- * of it anyone filters for.
+ * of it anyone filters for. CLEARED is in the map but not offered or counted:
+ * it is a Cheque Prepared card now -- see ACTION_KEYS.
  *
  * It narrows on top of `progress` rather than replacing it: pick Cheque
  * Prepared on the cards, then CSD received here, and the table is the bills
@@ -500,8 +522,121 @@ const ACTIONS = {
   ),
   SEND_TO_CSD: `(${PROGRESS.NOT_SENT}) AND (${PROGRESS.CHEQUE_PREPARED})`,
 };
-const ACTION_KEYS = Object.keys(ACTIONS);
-const ACTION_SET = new Set(ACTION_KEYS);
+
+/*
+ * Where a prepared cheque stands with the bank -- the Cheque Prepared
+ * section's three cards, Cheque Cleared, Uncleared and Stale, as the rows and
+ * export endpoints take them (`clearance`, see clearanceFilter) and as the
+ * cheque-clearance route counts them. CLEARED is PROGRESS.CLEARED; the other
+ * two hang on the reader's "Ageing as of" date -- see clearanceClauses below.
+ *
+ * They used to be Action values. A page loaded before they moved still asks
+ * for one by `action` and is answered (ACTION_SET, withClearance), but the
+ * Action dropdown no longer offers them, so ACTION_KEYS -- the options it is
+ * sent counts for -- leaves them out, and nothing counts them for it.
+ */
+const CLEARANCE_KEYS = ['CLEARED', 'UNCLEARED', 'STALE'];
+const ACTION_KEYS = Object.keys(ACTIONS).filter((key) => !CLEARANCE_KEYS.includes(key));
+
+/*
+ * The Status column's two cheque warnings: STALE, a cheque more than
+ * STALE_CHEQUE_DAYS past its ChqDate as of the reader's "Ageing as of" date
+ * and still not cleared; and UNCLEARED, one Accounts have sent on (Bank,
+ * Vendor, Purchase Dept, Others, Courier) that the bank has not cleared and
+ * that is not stale -- chequeClearance in the client's services/cheque.js,
+ * clause for clause, so a row one finds is one whose Status pill says so.
+ * With CLEARED, the Cheque Prepared section's three cards (CLEARANCE_KEYS).
+ *
+ * Not PROGRESS keys: they hang on a date the reader picks, which the summary's
+ * figures are not counted to, so the summary and the Status dropdown never see
+ * them -- the section's cards are counted apart, to that date, by the
+ * cheque-clearance route. Nor constants like the rest of ACTIONS, for the same
+ * reason: they are built per request (withClearance) for the date the page
+ * sends.
+ *
+ * `asOf` is SQL -- CURRENT_DATE, or a DATE literal of a day isIsoDay has
+ * passed (clearanceAsOf) -- rather than a bound parameter: these clauses go
+ * into the count queries as well as the rows, which share one parameter list,
+ * and a parameter bound to a query that does not read it is refused. Nothing
+ * but a checked yyyy-MM-dd reaches the statement.
+ */
+const STALE_CHEQUE_DAYS = 90;
+const CLEARANCE_ACTIONS = ['UNCLEARED', 'STALE'];
+
+function clearanceClauses(asOf) {
+  const stale = `(a.chq_date IS NOT NULL AND a.chq_date < ${asOf} - ${STALE_CHEQUE_DAYS})`;
+  const notCleared = `${CHEQUE_CLEARED_ON} IS NULL`;
+  return {
+    UNCLEARED: `c.stage = 'MOVED_TO_ACCOUNTS' AND c.forwarded_to IS NOT NULL AND ${notCleared} AND NOT ${stale}`,
+    STALE: `${stale} AND ${notCleared}`,
+  };
+}
+
+/**
+ * `filters` (FILTERS_ON or FILTERS_OFF) with the cheque's standing with the
+ * bank added, for `asOf`: `clearance`, the Cheque Prepared section's three
+ * cards (see clearanceFilter); and the two warnings as Actions as well, so a
+ * page loaded before they left the Action dropdown is still answered. Not
+ * added to `actionKeys`: the dropdown does not offer them any more, so nothing
+ * counts them for it.
+ */
+function withClearance(filters, asOf) {
+  const clauses = clearanceClauses(asOf);
+  return {
+    ...filters,
+    actions: { ...filters.actions, ...clauses },
+    actionsWhere: { ...filters.actionsWhere, ...clauses },
+    clearance: { CLEARED: PROGRESS.CLEARED, ...clauses },
+  };
+}
+
+/**
+ * The page's "Ageing as of" date (`asOf`) as SQL for withClearance: today
+ * when none is sent, refused when it is not a real day.
+ */
+function clearanceAsOf(req) {
+  const asOf = String(req.query.asOf ?? '').trim();
+  if (!asOf) return 'CURRENT_DATE';
+  if (!isIsoDay(asOf)) {
+    const err = new Error(`Unknown "as of" date "${asOf}".`);
+    err.status = 400;
+    throw err;
+  }
+  return `DATE '${asOf}'`;
+}
+
+// Every Action the routes answer: the ones offered, and the cheque's standing
+// with the bank, which a page loaded before it moved to the Cheque Prepared
+// cards may still ask for this way -- see CLEARANCE_KEYS.
+const ACTION_SET = new Set([...Object.keys(ACTIONS), ...CLEARANCE_ACTIONS]);
+
+/**
+ * The `clearance` parameter -- one of the Cheque Prepared section's cards
+ * (CLEARANCE_KEYS) -- upper-cased, or '' for none. Refused when unknown, as an
+ * unknown supply type is, so a typo cannot quietly list every row.
+ */
+function clearanceParam(req) {
+  const clearance = String(req.query.clearance || '').trim().toUpperCase();
+  if (clearance && !CLEARANCE_KEYS.includes(clearance)) {
+    const err = new Error(`Unknown cheque status "${req.query.clearance}".`);
+    err.status = 400;
+    throw err;
+  }
+  return clearance;
+}
+
+/**
+ * The SQL for one Cheque Prepared card, or null for none. `filters` is
+ * withClearance's, which holds the clauses for the request's "Ageing as of"
+ * date. No parameters, as actionFilter has none. Fine in a WHERE clause and in
+ * the Cheque view's per-row `hit` alike.
+ */
+function clearanceFilter(clearance, filters) {
+  if (!clearance) return null;
+  const sql = filters.clearance?.[clearance];
+  if (!sql) throw new Error(`No clause for cheque status "${clearance}": the filters were not built by withClearance.`);
+  return `(${sql})`;
+}
 
 /**
  * A row of `<key>` count columns, as `{ KEY: n }` over ACTION_KEYS -- or over
@@ -523,18 +658,18 @@ function actionCountsFrom(row, keys = ACTION_KEYS) {
  * million row comparisons, and three minutes for the Action dropdown's "Send to
  * CSD" on the Accounts view.
  *
- * NOT EXISTS asks the same thing -- dpr_no_key is UNIQUE and NOT NULL on both
- * tables, and the LEFT JOINs match on nothing else -- and the planner turns it
- * into an anti-join it can estimate properly. So the rows are the same and the
- * plan is sane.
+ * NOT EXISTS asks the same thing -- the GRN (dpr_no_key and unit_key) is
+ * UNIQUE and NOT NULL on both tables, and the LEFT JOINs match on nothing else
+ * -- and the planner turns it into an anti-join it can estimate properly. So
+ * the rows are the same and the plan is sane.
  *
  * Only where it is a WHERE clause (the rows and the export). Inside the
  * summary's FILTER aggregates, and the Cheque view's per-row `hit`, the plain
  * form plans nothing and costs nothing, so PROGRESS and ACTIONS keep it.
  */
 const NOT_SENT_WHERE =
-  'NOT EXISTS (SELECT 1 FROM csd_dispatches cx WHERE cx.dpr_no_key = g.dpr_no_key)' +
-  ' AND NOT EXISTS (SELECT 1 FROM record_dispatches rx WHERE rx.dpr_no_key = g.dpr_no_key)';
+  'NOT EXISTS (SELECT 1 FROM csd_dispatches cx WHERE cx.dpr_no_key = g.dpr_no_key AND cx.unit_key = g.unit_key)' +
+  ' AND NOT EXISTS (SELECT 1 FROM record_dispatches rx WHERE rx.dpr_no_key = g.dpr_no_key AND rx.unit_key = g.unit_key)';
 
 /** PROGRESS and ACTIONS as WHERE clauses -- the same answers; see NOT_SENT_WHERE. */
 const PROGRESS_WHERE = { ...PROGRESS, NOT_SENT: NOT_SENT_WHERE };
@@ -623,9 +758,10 @@ function progressFilter(progress, clauses = PROGRESS) {
  *
  * LATERAL with LIMIT 1, so a GRN rejected and reopened several times
  * contributes one row rather than one per rejection -- the table has no unique
- * key on dpr_no_key and deliberately does not, since each rejection is its own
+ * key on the GRN and deliberately does not, since each rejection is its own
  * record. ON TRUE keeps it a LEFT join: every result row comes back exactly
- * once whether or not it has ever been rejected.
+ * once whether or not it has ever been rejected. By number and Location, so
+ * another branch's GRN of the same number lends this one no history.
  *
  * Carried on the ROW select only, not in resultJoins below, so the summary and
  * the count queries -- which never read it -- do not pay for it.
@@ -634,7 +770,7 @@ const PRIOR_REJECTION_JOIN = `
   LEFT JOIN LATERAL (
     SELECT h.reject_remarks, h.rejected_at, h.superseded_at
     FROM csd_rejection_history h
-    WHERE h.dpr_no_key = g.dpr_no_key
+    WHERE h.dpr_no_key = g.dpr_no_key AND h.unit_key = g.unit_key
     ORDER BY h.superseded_at DESC, h.id DESC
     LIMIT 1
   ) pr ON TRUE`;
@@ -644,13 +780,29 @@ const PRIOR_REJECTION_COLUMNS = `
          pr.rejected_at    AS prior_rejected_at,
          pr.superseded_at  AS prior_reopened_at`;
 
+/**
+ * Each row's cheque details as they stood before each hand correction (PATCH
+ * /:id/cheque on ageingRouter below writes them), newest first, as one JSON
+ * array -- what the table's "Was …" line beneath Cheque No, Cheque Date and
+ * PaymentDocNo reads. See chequeEditsJoin in services/chequeEdits.js.
+ *
+ * On the page of rows alone (rowSelect with `history`), as PRIOR_REJECTION_JOIN
+ * is on the ROW select alone: the export carries no hint, the Cheque view
+ * folds its rows before it could read one, and the summary and counts never
+ * look.
+ */
+const CHEQUE_EDITS_JOIN = chequeEditsJoin(
+  'cheque_edits',
+  'e.grn_number_key = a.grn_number_key AND e.division_key = a.division_key',
+);
+
 /** The projection shared by the table view and the exports. */
 const ROW_COLUMNS = `
   SELECT r.status,
          r.bill_no_match,
          r.vendor_name_match,
          r.discrepancy_notes,
-         g.sl_no, g.warehouse, g.dpr_no, g.dpr_no_key, g.po_no, g.dpr_date, g.bill_no, g.bill_date,
+         g.sl_no, g.warehouse, g.dpr_no, g.dpr_no_key, g.unit_key, g.po_no, g.dpr_date, g.bill_no, g.bill_date,
          g.dc_no, g.vendor_code, g.vendor_name,
          g.bill_amount, g.transport_amount, g.total_amount,
          g.location, g.add_amount, g.ded_amount,
@@ -667,6 +819,7 @@ const ROW_COLUMNS = `
          a.payment_doc_no,
          a.cheque_no,
          a.chq_date,
+         a.id           AS ageing_id,
          ${BRANCH_ACCOUNT_NO} AS account_no,
          ${BRANCH_DIVISION_CODE} AS branch_division_code,
          (c.id IS NOT NULL) AS csd_sent,
@@ -695,16 +848,18 @@ const ROW_COLUMNS = `
  * nor drop rows, and a count over them counts results. Every query carries them
  * because the search filter reads columns from both.
  *
- * The CSD and Records joins are on dpr_no_key, which is UNIQUE on both tables,
- * so they hold that guarantee too: each can only ever match one row, and the
- * summary's counts stay counts of results rather than of handovers.
+ * The CSD and Records joins are on the GRN -- dpr_no_key and unit_key -- which
+ * is UNIQUE on both tables, so they hold that guarantee too: each can only ever
+ * match one row, and the summary's counts stay counts of results rather than
+ * of handovers. And Secunderabad's GBMW0000780 never reads as sent because
+ * HITECH City's was.
  */
 const resultJoins = (scope) => `
   FROM ${resultsFrom(scope)} r
   JOIN grn_transactions g ON g.id = r.grn_transaction_id
   LEFT JOIN vendor_ageing a ON a.id = r.matched_ageing_id
-  LEFT JOIN csd_dispatches c ON c.dpr_no_key = g.dpr_no_key
-  LEFT JOIN record_dispatches rd ON rd.dpr_no_key = g.dpr_no_key
+  LEFT JOIN csd_dispatches c ON c.dpr_no_key = g.dpr_no_key AND c.unit_key = g.unit_key
+  LEFT JOIN record_dispatches rd ON rd.dpr_no_key = g.dpr_no_key AND rd.unit_key = g.unit_key
   ${CHEQUE_MATCH}
 `;
 
@@ -719,9 +874,15 @@ const resultJoins = (scope) => `
 // does whenever a `dept` is asked for. That is the Pending GRNs at BPAD view
 // and its sheets, whose rows carry those three columns and the Age from GRN
 // Date worked out from them.
-const rowSelect = (scope, { bpad = false } = {}) =>
-  `${ROW_COLUMNS}, ${VENDOR_COLUMNS}, ${CHEQUE_EXEMPT} AS cheque_exempt${bpad ? `, ${PENDING_BPAD_COLUMNS}` : ''}
-   ${resultJoins(scope)} ${PRIOR_REJECTION_JOIN}`;
+//
+// `history` adds each row's hand-corrected cheque details as they stood before
+// each correction (CHEQUE_EDITS_JOIN) -- for the page of rows alone, which is
+// where the table's "Was …" line reads them. The export does not carry it.
+const rowSelect = (scope, { bpad = false, history = false } = {}) =>
+  `${ROW_COLUMNS}, ${VENDOR_COLUMNS}, ${CHEQUE_EXEMPT} AS cheque_exempt${bpad ? `, ${PENDING_BPAD_COLUMNS}` : ''}${
+    history ? ', ce.cheque_edits' : ''
+  }
+   ${resultJoins(scope)} ${PRIOR_REJECTION_JOIN}${history ? CHEQUE_EDITS_JOIN : ''}`;
 
 function mapRow(r) {
   return {
@@ -767,6 +928,14 @@ function mapRow(r) {
     // The date the ageing report says the cheque was cut. Not the same as
     // chequeClearedOn below, which is the bank's answer on what happened to it.
     chqDate: r.chq_date,
+    // The ageing row itself, which the three cheque details above can be typed
+    // over on (PATCH /api/ageing/:id/cheque). Null on a Pending row, which has
+    // none -- and so nothing to edit.
+    ageingId: r.ageing_id ?? null,
+    // Those details as they stood before each hand correction, newest first --
+    // what the table's "Was …" line reads. Only the page of rows carries them
+    // (rowSelect with `history`); everywhere else this is empty.
+    chequeEdits: r.cheque_edits ?? [],
     // Whether no cheque is meant for this bill -- an Inter vendor's, or a cash
     // bill (CHEQUE_EXEMPT). Only the reason: with no cheque drawn up, it is
     // what puts the bill under Cheque Not Required -- see chequeNotRequired in
@@ -907,7 +1076,7 @@ function whereFrom(clauses) {
 }
 
 /**
- * One row per GRN number, for the combined view.
+ * One row per GRN -- number and Location -- for the combined view.
  *
  * A GRN still pending when one month's report is taken is uploaded again with
  * the next. An upload now replaces the GRN's stored row and result rather than
@@ -928,10 +1097,10 @@ function whereFrom(clauses) {
  * A single batch reads the plain table and pays nothing for this.
  */
 const DEDUPED_RESULTS = `(
-  SELECT DISTINCT ON (dg.dpr_no_key COLLATE "C") dr.*
+  SELECT DISTINCT ON (dg.dpr_no_key COLLATE "C", dg.unit_key COLLATE "C") dr.*
   FROM reconciliation_results dr
   JOIN grn_transactions dg ON dg.id = dr.grn_transaction_id
-  ORDER BY dg.dpr_no_key COLLATE "C", dr.batch_id DESC, dr.id DESC
+  ORDER BY dg.dpr_no_key COLLATE "C", dg.unit_key COLLATE "C", dr.batch_id DESC, dr.id DESC
 )`;
 
 /** The relation the result queries read from, deduplicated when scope is all. */
@@ -1089,7 +1258,7 @@ const PENDING_DEPT_JOIN = `
   LEFT JOIN LATERAL (
     SELECT pbb.pending_with_dept, pbb.bpad_received_date, pbb.accounts_received_date
     FROM bpad_records pbb
-    WHERE pbb.grn_no_key = g.dpr_no_key
+    WHERE pbb.grn_no_key = g.dpr_no_key AND pbb.unit_key = g.unit_key
     ORDER BY pbb.batch_id DESC, pbb.id DESC
     LIMIT 1
   ) pb ON TRUE`;
@@ -1112,7 +1281,11 @@ const PENDING_BPAD_COLUMNS = `
          pb.pending_with_dept      AS bpad_pending_with_dept,
          pb.bpad_received_date     AS bpad_received_date,
          pb.accounts_received_date AS bpad_accounts_received_date,
-         COALESCE(${atAccountsSql('pb.pending_with_dept')} AND ${notInAgeingSql('g.dpr_no_key')}, FALSE)
+         COALESCE(${atAccountsSql('pb.pending_with_dept')} AND ${notInAgeingSql({
+           grnNumber: 'g.dpr_no_key',
+           unitKey: 'g.unit_key',
+           location: 'g.location',
+         })}, FALSE)
                                    AS bpad_not_integrated`;
 
 /**
@@ -1308,6 +1481,9 @@ async function chequeRows(
     status,
     progress,
     action,
+    // A Cheque Prepared card (clearanceFilter), which needs `filters` built
+    // by withClearance.
+    clearance,
     dept,
     deptJoin = '',
     supplyType,
@@ -1339,6 +1515,7 @@ async function chequeRows(
   const scopeHitClauses = [
     searchFilter(req.query.q, params),
     progressFilter(progress, filters.progress),
+    clearanceFilter(clearance, filters),
     pendingDeptFilter(dept, params),
     supplyTypeFilter(supplyType, 'g.vendor_code'),
   ].filter(Boolean);
@@ -1370,10 +1547,18 @@ async function chequeRows(
   // per cheque listed rather than once per bill read.
   const rowsQuery = query(
     `SELECT z.*, ${vendorColumns('z.vendor_code')},
-            ${chequeExemptSql('z.vendor_code', 'z.dpr_no_key')} AS cheque_exempt FROM (
+            ${chequeExemptSql('z.vendor_code', 'z.dpr_no_key', 'z.unit_key')} AS cheque_exempt,
+            -- Every warehouse the cheque's bills came from, once each: one
+            -- cheque can pay bills from several stores, and the Warehouse
+            -- column on this view names them all rather than the one bill's.
+            (SELECT STRING_AGG(DISTINCT w, ', ' ORDER BY w)
+               FROM unnest(z.cv_warehouses) AS w
+              WHERE COALESCE(w, '') <> '') AS cheque_warehouses
+       FROM (
        SELECT q.*,
               SUM(q.payable_amount) OVER (PARTITION BY q.cheque_no) AS cheque_amount,
               (COUNT(*) OVER (PARTITION BY q.cheque_no))::int AS cheque_grn_count,
+              ARRAY_AGG(q.warehouse) OVER (PARTITION BY q.cheque_no) AS cv_warehouses,
               ROW_NUMBER() OVER (
                 PARTITION BY q.cheque_no
                 ORDER BY q.cv_hit DESC, ${batchOrder('q')}q.sl_no NULLS LAST, q.cv_grn_id
@@ -1432,6 +1617,10 @@ async function chequeRows(
       // Every PayableAmount the cheque pays, added up -- see above.
       chequeAmount: r.cheque_amount ?? null,
       chequeGrnCount: r.cheque_grn_count ?? 0,
+      // The cheque's warehouses, comma-separated (see above), in place of the
+      // representative bill's own -- so the table and the export read them
+      // from the field every other layout uses.
+      warehouse: r.cheque_warehouses ?? r.warehouse ?? null,
     })),
   };
 }
@@ -1711,19 +1900,93 @@ resultsRouter.get(
 );
 
 /**
+ * GET /api/batches/:id/cheque-clearance?q=&location=&msme=&asOf=
+ *
+ * The Cheque Prepared section's three cards: of the GRNs with a cheque
+ * prepared, how many the bank has cleared, how many are Uncleared and how many
+ * are Stale -- each as `{ count, cheques, amount }`, the GRNs, the cheques they
+ * are spread across (COUNT(DISTINCT) over the cheque number, as
+ * summary.chequesPrepared counts) and their g.total_amount, the column every
+ * card sums.
+ *
+ * Stale and Uncleared count to the "Ageing as of" date the page sends (`asOf`,
+ * today when none), as the Status column and the rows endpoint's `clearance`
+ * do -- the same clauses (withClearance), so a card's figure is the number of
+ * rows pressing it lists. Same scope and narrowing as the summary's Cheque
+ * Prepared figure heading the row: batch, search, branch, Location, MSME.
+ * Never narrowed by the card chosen or the Action dropdown, as the summary's
+ * cards are not.
+ *
+ * A request of its own rather than part of the summary: it hangs on that date,
+ * which nothing in the summary does, and only the section shows it -- so the
+ * summary is not read again whenever the date moves.
+ */
+resultsRouter.get(
+  '/:id/cheque-clearance',
+  asyncHandler(async (req, res) => {
+    const scope = await resolveScope(req.params.id);
+    const clauses = withClearance(FILTERS_ON, clearanceAsOf(req)).clearance;
+
+    const params = [];
+    const where = whereFrom([
+      batchFilter(scope, params),
+      searchFilter(req.query.q, params),
+      BRANCH_SCOPE,
+      ...branchClauses(req, params),
+      `(${PROGRESS.CHEQUE_PREPARED})`,
+    ]);
+
+    const { rows } = await query(
+      `SELECT ${CLEARANCE_KEYS.map((key) => {
+        const name = key.toLowerCase();
+        return `(COUNT(*) FILTER (WHERE ${clauses[key]}))::int AS ${name}_count,
+                (COUNT(DISTINCT a.cheque_no) FILTER (
+                   WHERE (${clauses[key]}) AND COALESCE(a.cheque_no, '') <> ''
+                ))::int AS ${name}_cheques,
+                COALESCE(SUM(g.total_amount) FILTER (WHERE ${clauses[key]}), 0) AS ${name}_amount`;
+      }).join(',\n')}
+       ${resultJoins(scope)}
+       ${where}`,
+      params,
+    );
+
+    const figures = rows[0] || {};
+    res.json({
+      batchId: scope.id,
+      clearance: Object.fromEntries(
+        CLEARANCE_KEYS.map((key) => {
+          const name = key.toLowerCase();
+          return [
+            key,
+            {
+              count: figures[`${name}_count`] ?? 0,
+              cheques: figures[`${name}_cheques`] ?? 0,
+              amount: Number(figures[`${name}_amount`] ?? 0),
+            },
+          ];
+        }),
+      ),
+    });
+  }),
+);
+
+/**
  * GET /api/batches/:id/results?status=&page=&pageSize=&sort=&dir=&asOf=
  *
  * `sort` (ageing, bpadAge, storeAge) with `dir=asc|desc` and `asOf` orders
  * the page of rows by that ageing column, to that date -- see ageSortParam and
- * RESULT_AGE_SQL. Nothing else about the answer changes.
+ * RESULT_AGE_SQL. `asOf` is also the date the Cheque Prepared section's Stale
+ * and Uncleared cards (`clearance`) count to (withClearance); today when it is
+ * not sent.
  */
 resultsRouter.get(
   '/:id/results',
   asyncHandler(async (req, res) => {
     // With the CSD steps switch, which decides what the Accounts queue is and
-    // which Actions are offered -- see filtersFor.
+    // which Actions are offered -- see filtersFor -- and the "Ageing as of"
+    // date the Stale and Uncleared cards count to (withClearance).
     const [scope, steps] = await Promise.all([resolveScope(req.params.id), csdSteps()]);
-    const filters = filtersFor(steps.hospital);
+    const filters = withClearance(filtersFor(steps.hospital), clearanceAsOf(req));
 
     const status = req.query.status;
     if (status && !isKnownStatus(status)) {
@@ -1741,6 +2004,11 @@ resultsRouter.get(
     if (action && !ACTION_SET.has(action)) {
       return res.status(400).json({ error: `Unknown action "${req.query.action}".` });
     }
+
+    // The Cheque Prepared section's cards -- Cheque Cleared, Uncleared, Stale
+    // -- narrowing on top of `progress`, with the Action filter on top of
+    // both. See CLEARANCE_KEYS.
+    const clearance = clearanceParam(req);
 
     // The Cheque Not Prepared section's Stents / Regular cards: the vendor's
     // Supply Type off the Vendor Master. Refused when unknown, so a typo cannot
@@ -1787,6 +2055,7 @@ resultsRouter.get(
         status,
         progress,
         action,
+        clearance,
         dept,
         deptJoin,
         supplyType,
@@ -1808,6 +2077,7 @@ resultsRouter.get(
       statusFilter(status, params),
       searchFilter(req.query.q, params),
       progressFilter(progress, filters.progressWhere),
+      clearanceFilter(clearance, filters),
       pendingDeptFilter(dept, params),
       supplyTypeFilter(supplyType, 'g.vendor_code'),
       chequeFilter(chequeNo, params),
@@ -1826,7 +2096,7 @@ resultsRouter.get(
     const [{ rows: countRows }, { rows }, counted] = await Promise.all([
       query(`SELECT COUNT(*)::int AS total ${resultJoins(scope)} ${deptJoin} ${where}`, params),
       query(
-        `${rowSelect(scope, { bpad: Boolean(deptJoin) })} ${deptJoin} ${where} ${rowOrder(scope, lead)}
+        `${rowSelect(scope, { bpad: Boolean(deptJoin), history: true })} ${deptJoin} ${where} ${rowOrder(scope, lead)}
          LIMIT $${rowParams.length + 1} OFFSET $${rowParams.length + 2}`,
         [...rowParams, pageSize, (page - 1) * pageSize],
       ),
@@ -1861,17 +2131,20 @@ resultsRouter.get(
 );
 
 /**
- * GET /api/batches/:id/export?status=&q=&progress=&location=&dept=&supplyType=&notIntegrated=&accountsFrom=
+ * GET /api/batches/:id/export?status=&q=&progress=&clearance=&asOf=&location=&dept=&supplyType=&notIntegrated=&accountsFrom=&section=
  *
  * Every row for a status, unpaginated, as JSON. The Excel and CSV files are
  * assembled in the browser (client/src/services/exporter.js), so this endpoint
  * only has to answer with data -- no workbook is ever built or buffered here.
  *
  * It takes the narrowing filters the cards on each view set -- `progress` for
- * the CSD stages and the cheque cards, `dept` for the Pending breakdown and
- * the BPAD desks, `supplyType` for the Cheque Not Prepared section's Stents /
- * Regular, `notIntegrated` and `accountsFrom` for the BPAD view's Not
- * Integrated in Accounts -- because a section's workbook carries a sheet
+ * the CSD stages and the cheque cards, `clearance` for the Cheque Prepared
+ * section's Cheque Cleared / Uncleared / Stale (counted to `asOf`, the
+ * "Ageing as of" date), `dept` for the Pending breakdown and the BPAD desks,
+ * `supplyType` for the Cheque Not Prepared section's Stents / Regular,
+ * `notIntegrated` and `accountsFrom` for the BPAD view's Not Integrated in
+ * Accounts, `section` (with `dept`) for the GRNs the GRN age view measures --
+ * because a section's workbook carries a sheet
  * per card and each sheet is that card's own rows. Filters left out narrow
  * nothing, which is the whole of a section's own sheet.
  */
@@ -1886,17 +2159,13 @@ resultsRouter.get(
     const status = req.query.status;
 
     // The Turnaround tab is not a reconciliation bucket, so it exports its own
-    // rows rather than a filtered slice of the results table.
+    // rows rather than a filtered slice of the results table -- the section's
+    // GRNs, and the desk's, as the view measures them (turnaroundFilters).
     if (status === TURNAROUND) {
       const turnaroundParams = [];
-      const turnaroundWhere = whereFrom([
-        batchFilter(scope, turnaroundParams),
-        searchFilter(req.query.q, turnaroundParams),
-        BRANCH_SCOPE,
-        ...branchClauses(req, turnaroundParams),
-      ]);
+      const { clauses, deptJoin } = turnaroundFilters(req, scope, ageSectionParam(req), turnaroundParams);
       const { rows: turnaroundRows } = await query(
-        `${turnaroundSelect(scope)} ${turnaroundWhere} ${rowOrder(scope)}`,
+        `${turnaroundSelect(scope, deptJoin)} ${whereFrom(clauses)} ${rowOrder(scope)}`,
         turnaroundParams,
       );
       const chain = turnaroundChain(steps.hospital);
@@ -1933,6 +2202,12 @@ resultsRouter.get(
       return res.status(400).json({ error: `Unknown supply type "${req.query.supplyType}".` });
     }
 
+    // The Cheque Cleared, Uncleared and Stale cards' sheets -- the same filter
+    // the rows endpoint takes, Stale and Uncleared counted to the "Ageing as
+    // of" date the export sends (`asOf`), as the cards are. See CLEARANCE_KEYS.
+    const clearance = clearanceParam(req);
+    const sheetFilters = withClearance(filters, clearanceAsOf(req));
+
     // Which BPAD desk the rows are narrowed to -- the same filter the rows
     // endpoint takes, for the same reason: the Pending view's breakdown cards
     // set it, and a workbook with a sheet per card has to be able to ask for
@@ -1947,11 +2222,12 @@ resultsRouter.get(
       const { rows: cheques } = await chequeRows(req, scope, {
         status,
         progress,
+        clearance,
         dept,
         deptJoin,
         supplyType,
         all: true,
-        filters,
+        filters: sheetFilters,
       });
       return res.json({
         batchId: scope.id,
@@ -1967,7 +2243,8 @@ resultsRouter.get(
       batchFilter(scope, params),
       statusFilter(status, params),
       searchFilter(req.query.q, params),
-      progressFilter(progress, filters.progressWhere),
+      progressFilter(progress, sheetFilters.progressWhere),
+      clearanceFilter(clearance, sheetFilters),
       pendingDeptFilter(dept, params),
       supplyTypeFilter(supplyType, 'g.vendor_code'),
       BRANCH_SCOPE,
@@ -2021,12 +2298,13 @@ resultsRouter.get(
  * branch from, and a person confined to one branch sees the same set of GRNs
  * on this tab as on the others.
  *
- * Matched on the GRN number alone. The vendor code was already required for
- * the row to be stored at all, so adding it here would narrow nothing.
+ * Matched on the GRN -- its number and the Location key the row was stored
+ * with (unit_key: the GRN it was matched to when the register was uploaded).
+ * The vendor code was already required for the row to be stored at all, so
+ * adding it here would narrow nothing.
  *
- * A LEFT JOIN to one row per GRN number, newest upload first, so it can
- * neither multiply a record nor drop one whose GRN report has since been
- * deleted.
+ * A LEFT JOIN to one row per GRN, newest upload first, so it can neither
+ * multiply a record nor drop one whose GRN report has since been deleted.
  *
  * Worked out once for the whole table rather than looked up per register row.
  * It used to be a LATERAL ... LIMIT 1 per row -- the same newest row, but
@@ -2037,10 +2315,10 @@ resultsRouter.get(
  */
 const BPAD_GRN_JOIN = `
   LEFT JOIN (
-    SELECT DISTINCT ON (gg.dpr_no_key COLLATE "C") gg.dpr_no_key, gg.location
+    SELECT DISTINCT ON (gg.dpr_no_key COLLATE "C", gg.unit_key COLLATE "C") gg.dpr_no_key, gg.unit_key, gg.location
     FROM grn_transactions gg
-    ORDER BY gg.dpr_no_key COLLATE "C", gg.batch_id DESC, gg.id DESC
-  ) g ON g.dpr_no_key = b.grn_no_key`;
+    ORDER BY gg.dpr_no_key COLLATE "C", gg.unit_key COLLATE "C", gg.batch_id DESC, gg.id DESC
+  ) g ON g.dpr_no_key = b.grn_no_key AND g.unit_key = b.unit_key`;
 
 /**
  * The same two branch narrowings every other query on this router carries --
@@ -2144,17 +2422,27 @@ const BPAD_IN_REGISTER = 'b.in_register';
  * their Remarks column says Not Integrated for exactly the bills this card
  * counts. Function declarations, so that constant can call them from further
  * up the file.
+ *
+ * "Has no GRN for it" is asked of the GRN's own number and Location: an ageing
+ * row of that number counts when it may be this GRN's by the rule the upload
+ * pairs by (ageingIsGrnsSql in services/ingest.js) -- so HITECH City's
+ * HC1GBMW0000780 does not make Secunderabad's GBMW0000780 read as integrated.
+ * `location` is the GRN's Location; on the BPAD tab that is the GRN row the
+ * register row was matched to (BPAD_GRN_JOIN), null where that GRN is no
+ * longer on file -- and there any row of the number counts, as before.
  */
 function atAccountsSql(deptColumn) {
   return `${deptColumn} ~* '^\\s*accounts(?![a-z])'`;
 }
-function notInAgeingSql(grnKeyColumn) {
+function notInAgeingSql({ grnNumber, unitKey, location }) {
   return `NOT EXISTS (
-    SELECT 1 FROM vendor_ageing na WHERE na.grn_number_key = ${grnKeyColumn}
+    SELECT 1 FROM vendor_ageing na
+     WHERE na.grn_number_key = ${grnNumber}
+       AND ${ageingIsGrnsSql({ divisionCode: 'na.division_code', grnNumber, unitKey, location })}
   )`;
 }
 const BPAD_AT_ACCOUNTS = atAccountsSql('b.pending_with_dept');
-const BPAD_NOT_IN_AGEING = notInAgeingSql('b.grn_no_key');
+const BPAD_NOT_IN_AGEING = notInAgeingSql({ grnNumber: 'b.grn_no_key', unitKey: 'b.unit_key', location: 'g.location' });
 
 /** Whether the request asks for the Not Integrated rows only (`notIntegrated=1`). */
 function notIntegratedParam(req) {
@@ -2267,6 +2555,20 @@ const BPAD_REGISTER_AGE_COLUMNS = {
 };
 const BPAD_AGEING_SQL = bpadAgeingSql(BPAD_REGISTER_AGE_COLUMNS, 'CURRENT_DATE');
 
+/**
+ * The BPAD tab's sortable age columns, by the name the client asks for each
+ * under, as SQL off the register row -- `asOf` the bound date:
+ *
+ *  - bpadAge:          Age from GRN Date, by the desk rule above (bpadAgeDays);
+ *  - notIntegratedAge: the Not Integrated in Accounts card's Ageing, shown in
+ *                      its place while that card is pressed -- Accounts
+ *                      Received Date to `asOf` (notIntegratedAgeDays).
+ */
+const BPAD_AGE_SQL = {
+  bpadAge: (asOf) => bpadAgeingSql(BPAD_REGISTER_AGE_COLUMNS, asOf),
+  notIntegratedAge: (asOf) => `(${asOf} - b.accounts_received_date)`,
+};
+
 const BPAD_COLUMNS_SQL = `
   SELECT b.id,
          b.sl_no, b.location, b.warehouse,
@@ -2308,7 +2610,7 @@ const BPAD_COLUMNS_SQL = `
  * Only the API offers one upload at a time; the screens always ask for all.
  *
  * The first half reads grn_transactions by (batch_id, dpr_no_key), which is
- * idx_grn_batch_key exactly.
+ * idx_grn_batch_key exactly, and then the Location the row was matched under.
  */
 function bpadBatchFilter(scope, params) {
   if (scope.all) return null;
@@ -2317,7 +2619,7 @@ function bpadBatchFilter(scope, params) {
   return `(
     EXISTS (
       SELECT 1 FROM grn_transactions bg
-      WHERE bg.batch_id = ${batch} AND bg.dpr_no_key = b.grn_no_key
+      WHERE bg.batch_id = ${batch} AND bg.dpr_no_key = b.grn_no_key AND bg.unit_key = b.unit_key
     )
     OR EXISTS (SELECT 1 FROM upload_batches ub WHERE ub.id = ${batch} AND ub.grn_file_name IS NULL)
   )`;
@@ -2536,7 +2838,7 @@ async function bpadNotIntegratedSummary(req, scope, from) {
   ]);
   const { rows } = await query(
     `SELECT COUNT(*)::int AS count,
-            COUNT(DISTINCT b.grn_no_key)::int AS grns,
+            COUNT(DISTINCT (b.grn_no_key, b.unit_key))::int AS grns,
             COALESCE(SUM(b.grn_amount), 0) AS amount
      ${BPAD_JOINS}
      ${where}`,
@@ -2589,12 +2891,12 @@ async function bpadRows(req, scope, { page, pageSize, all = false } = {}) {
     return { total: rows.length, rows: rows.map(mapBpadRow) };
   }
 
-  // The tab's Age from GRN Date header, pressed: the rows in that column's
-  // order, to the "Age as of" date the page counts it to. The table only --
-  // the export keeps the register's order.
-  const sort = ageSortParam(req, ['bpadAge']);
+  // The tab's age header, pressed -- Age from GRN Date, or the Not Integrated
+  // card's Ageing: the rows in that column's order, to the "Age as of" date the
+  // page counts it to. The table only -- the export keeps the register's order.
+  const sort = ageSortParam(req, Object.keys(BPAD_AGE_SQL));
   const rowParams = [...params];
-  const lead = ageSortLead(sort, rowParams, (asOf) => bpadAgeingSql(BPAD_REGISTER_AGE_COLUMNS, asOf));
+  const lead = ageSortLead(sort, rowParams, (asOf) => BPAD_AGE_SQL[sort.key](asOf));
 
   // The count and the page of rows, sent together rather than one after the
   // other -- neither reads the other's answer.
@@ -2615,7 +2917,9 @@ async function bpadRows(req, scope, { page, pageSize, all = false } = {}) {
  * GET /api/batches/:id/bpad?page=&pageSize=&q=&location=&dept=&notIntegrated=&accountsFrom=&sort=&dir=&asOf=
  *
  * `sort=bpadAge` with `dir=asc|desc` and `asOf` orders the rows by Age from
- * GRN Date to that date -- see ageSortParam.
+ * GRN Date to that date, and `sort=notIntegratedAge` by the Not Integrated
+ * card's Ageing, Accounts Received Date to that date -- see BPAD_AGE_SQL and
+ * ageSortParam.
  *
  * The BPAD register's rows for the GRNs in scope. No status filter: every row
  * here is in the register because it matched a GRN, and the register's own
@@ -2673,11 +2977,87 @@ resultsRouter.get(
    ========================================================================== */
 
 /**
- * Only GRNs that reached the ageing report have any of these dates, so the join
- * is an inner one. That is also what limits the report to the GRNs matched to
- * this month's GRN report, and it resolves the handful of GRNs that repeat
- * across payment rows -- reconcile() already picked one ageing row per GRN.
+ * Which GRNs the GRN age view measures: the card pressed over it on the
+ * results screen, as the `section` query parameter spells it -- Total GRNS
+ * (ALL), BPAD, Accounts (VALID) or Pending. Accounts unless said, which is what
+ * the Accounts Department's GRN age view asks for, having no cards to press.
+ *
+ * Refused (400) when it is none of the four, so a typo cannot quietly measure
+ * some other set of GRNs.
  */
+const AGE_SECTIONS = new Set([ALL_STATUSES, VALID, STATUS.PENDING, BPAD]);
+
+function ageSectionParam(req) {
+  const section = String(req.query.section ?? '').trim().toUpperCase();
+  if (!section) return VALID;
+  if (!AGE_SECTIONS.has(section)) {
+    const err = new Error(`Unknown section "${req.query.section}".`);
+    err.status = 400;
+    throw err;
+  }
+  return section;
+}
+
+/**
+ * A section's GRNs, as a clause over the turnaround joins -- or null for Total
+ * GRNS, which narrows nothing.
+ *
+ * Accounts and Pending are told apart by the ageing row itself: a GRN has one
+ * or it does not. That is the reconciliation's own split -- an upload sets a
+ * result's status and its matched ageing row together, from the one verdict
+ * (see services/ingest.js) -- so these are the GRNs the Accounts and Pending
+ * cards count, and Accounts is exactly what this report measured before it
+ * had cards. Not through statusFilter, which says the same thing in words the
+ * planner cannot weigh: under the every-upload dedup (DEDUPED_RESULTS) a test
+ * of r.status is a guess -- 747 of 74,748 rows for Accounts, where 70,243 is
+ * true -- and believing it, the planner dropped the cache over the bank
+ * statement lookup and ran it per row, 85 seconds against 2 (measured
+ * 2026-11-10). The ageing row is a join it has real counts for. The two can
+ * only disagree for a GRN whose ageing row went with a deleted upload, until
+ * the next upload reconciles it again: it is measured with Pending then, which
+ * is also where its empty dates belong.
+ *
+ * BPAD is the register's: the GRNs it has an entry of its own for
+ * (in_register, as the BPAD tab lists -- see BPAD_IN_REGISTER), found by the
+ * GRN's number and Location, as its register rows were stored against it. One
+ * row per GRN, where the BPAD card counts the register's entries: a GRN the
+ * register repeats across a split invoice is one row here and two there.
+ */
+function ageSectionFilter(section) {
+  if (section === VALID) return 'a.id IS NOT NULL';
+  if (section === STATUS.PENDING) return 'a.id IS NULL';
+  if (section === BPAD) {
+    return `EXISTS (
+      SELECT 1 FROM bpad_records be
+       WHERE be.grn_no_key = g.dpr_no_key AND be.unit_key = g.unit_key AND be.in_register
+    )`;
+  }
+  return null;
+}
+
+/**
+ * What every GRN age query is narrowed by, in order: the upload, the search,
+ * the section's GRNs, the register's desk where one is asked for (`dept` --
+ * IN_BPAD, which makes Pending the Pending GRNs at BPAD its card counts once a
+ * register is on file; see pendingDeptFilter), and the branch scope and
+ * pickers. `deptJoin` is the register row that desk is read off
+ * (PENDING_DEPT_JOIN), carried only while one is asked for.
+ */
+function turnaroundFilters(req, scope, section, params) {
+  const dept = String(req.query.dept || '');
+  return {
+    clauses: [
+      batchFilter(scope, params),
+      searchFilter(req.query.q, params),
+      ageSectionFilter(section),
+      pendingDeptFilter(dept, params),
+      BRANCH_SCOPE,
+      ...branchClauses(req, params),
+    ],
+    deptJoin: dept ? PENDING_DEPT_JOIN : '',
+  };
+}
+
 /**
  * The CSD handover's four stamps, cast to plain dates.
  *
@@ -2698,21 +3078,32 @@ const CSD_DATES = `
          c.stage                       AS csd_stage`;
 
 /**
- * The CSD handover for a GRN, if it has been sent. LEFT, and on the unique
- * dpr_no_key, so it neither drops a row that was never sent nor duplicates one
- * that was.
+ * The CSD handover for a GRN, if it has been sent. LEFT, and on the GRN --
+ * dpr_no_key and unit_key, unique together -- so it neither drops a row that
+ * was never sent nor duplicates one that was.
  */
-const CSD_JOIN = 'LEFT JOIN csd_dispatches c ON c.dpr_no_key = g.dpr_no_key';
+const CSD_JOIN = 'LEFT JOIN csd_dispatches c ON c.dpr_no_key = g.dpr_no_key AND c.unit_key = g.unit_key';
 
+/*
+ * A GRN with no ageing row -- Pending, or a BPAD GRN not yet in accounts --
+ * reads its Bill No and Division where the results table reads them for such a
+ * row: the GRN report's Bill No, and the branch code the configuration screen
+ * resolves from its Location (branchDivisionCode, beside the ageing report's
+ * own DivisionCode, as mapRow carries it). A GRN in accounts keeps the ageing
+ * report's Bill No, as it always has. Its checkpoints are not filled in from
+ * anywhere else -- see turnaroundJoins.
+ */
 const TURNAROUND_COLUMNS = `
   SELECT r.status,
          a.id AS ageing_id,
          g.dpr_no, g.bill_date, g.vendor_name, g.vendor_code, g.location,
          g.bill_amount, g.transport_amount, g.add_amount, g.ded_amount,
          a.division_code,
+         ${BRANCH_DIVISION_CODE} AS branch_division_code,
          a.net_amt, a.adj_pur_return, a.adjusted_jv, a.tds_jv,
          ${PAYABLE_AMOUNT} AS payable_amount,
-         a.grn_no, a.bill_no,
+         a.grn_no,
+         CASE WHEN a.id IS NULL THEN g.bill_no ELSE a.bill_no END AS bill_no,
          a.indent_date, a.po_date, a.security_date, a.grn_date,
          a.bill_to_audit, a.bill_handover_to_acc, a.chq_date,
          a.cheque_no, a.payment_doc_no,
@@ -2721,26 +3112,33 @@ const TURNAROUND_COLUMNS = `
          ${VENDOR_COLUMNS}
 `;
 
-const turnaroundSelect = (scope) => `
+const turnaroundSelect = (scope, deptJoin = '') => `
   ${TURNAROUND_COLUMNS}
-  FROM ${resultsFrom(scope)} r
-  JOIN vendor_ageing a ON a.id = r.matched_ageing_id
-  JOIN grn_transactions g ON g.id = r.grn_transaction_id
-  ${CSD_JOIN}
-  ${CHEQUE_MATCH}
+  ${turnaroundJoins(scope, deptJoin)}
 `;
 
 /**
- * The turnaround join, for the statistics query. It is an inner join to the
- * ageing table -- only GRNs that reached accounts have any of these dates --
- * plus the GRN row, which is there for the search filter to read.
+ * The turnaround joins, for the page of rows and for the statistics query: the
+ * result, its GRN row, and the ageing row, CSD handover and bank statement the
+ * dates are read off -- plus `deptJoin` where turnaroundFilters asks for it.
+ *
+ * LEFT to the ageing row. Which GRNs are measured is the section's to say (see
+ * ageSectionFilter), and Total GRNS, BPAD and Pending all hold GRNs the ageing
+ * report does not have yet. Those keep their row, with every date the ageing
+ * report would have given -- PR to Cheque, and the Cheque Clearance matched on
+ * its cheque -- empty, and their day counts with them. Nothing is filled in
+ * from the GRN report or the register instead: one checkpoint read from two
+ * files would be two definitions of it under one heading (see TURNAROUND_DATES
+ * in routes/phResults.js). A GRN that repeats across payment rows is still one
+ * row -- reconcile() already picked one ageing row per GRN.
  */
-const turnaroundJoins = (scope) => `
+const turnaroundJoins = (scope, deptJoin = '') => `
   FROM ${resultsFrom(scope)} r
-  JOIN vendor_ageing a ON a.id = r.matched_ageing_id
   JOIN grn_transactions g ON g.id = r.grn_transaction_id
+  LEFT JOIN vendor_ageing a ON a.id = r.matched_ageing_id
   ${CSD_JOIN}
   ${CHEQUE_MATCH}
+  ${deptJoin}
 `;
 
 /**
@@ -2756,6 +3154,10 @@ function mapTurnaroundRow(r, chain = HOSPITAL_CHAIN) {
     status: r.status,
     // The row the dates are stored on, so a correction knows what to write to.
     ageingId: r.ageing_id,
+    // What the table keys a row by: a GRN is its number and its Location, and
+    // two branches' GRNs of one number are two rows (see "What a GRN is known
+    // by" in services/ingest.js).
+    rowKey: `${r.dpr_no}|${r.location ?? ''}`,
     dprNo: r.dpr_no,
     grnNo: r.grn_no,
     billNo: r.bill_no,
@@ -2763,6 +3165,10 @@ function mapTurnaroundRow(r, chain = HOSPITAL_CHAIN) {
     // an identifying fact about the bill, alongside Bill No beside it.
     billDate: r.bill_date,
     divisionCode: r.division_code,
+    // The branch's configured code, for a GRN with no ageing row to read a
+    // DivisionCode off -- as mapRow carries it, and the table and the export
+    // fall back to it the same way.
+    branchDivisionCode: r.branch_division_code ?? null,
     vendorName: r.vendor_name,
     vendorCode: r.vendor_code,
     // The vendor's MSME No, MSME Status, Inter and Supply Type -- see
@@ -2833,29 +3239,33 @@ function turnaroundChain(on) {
 /**
  * Every date column in scope, for statistics computed over all rows.
  *
- * The search filter applies here too: a median taken over rows the table is not
- * showing would contradict the rows it is.
+ * The search filter and the section apply here too (turnaroundFilters): a
+ * median taken over rows the table is not showing would contradict the rows it
+ * is.
+ *
+ * In the table's own order, with each row's GRN id and PayableAmount: the
+ * day-range tabs count and add up their rows off this population, and a range
+ * pressed pages through its rows in that order (see the route below).
  */
-async function turnaroundPopulation(req, scope, search) {
+async function turnaroundPopulation(req, scope, section) {
   const params = [];
-  const where = whereFrom([
-    batchFilter(scope, params),
-    searchFilter(search, params),
-    BRANCH_SCOPE,
-    ...branchClauses(req, params),
-  ]);
+  const { clauses, deptJoin } = turnaroundFilters(req, scope, section, params);
   const { rows } = await query(
-    `SELECT a.grn_no,
+    `SELECT a.grn_no, g.id AS grn_id,
+            ${PAYABLE_AMOUNT} AS payable_amount,
             a.indent_date, a.po_date, a.security_date, a.grn_date,
             a.bill_to_audit, a.bill_handover_to_acc, a.chq_date,
             ${CHEQUE_COLUMNS},
             ${CSD_DATES}
-     ${turnaroundJoins(scope)}
-     ${where}`,
+     ${turnaroundJoins(scope, deptJoin)}
+     ${whereFrom(clauses)}
+     ${rowOrder(scope)}`,
     params,
   );
   return rows.map((r) => ({
     grnNo: r.grn_no,
+    grnId: r.grn_id,
+    payableAmount: r.payable_amount,
     indentDate: r.indent_date,
     poDate: r.po_date,
     securityDate: r.security_date,
@@ -2875,47 +3285,86 @@ async function turnaroundPopulation(req, scope, search) {
 }
 
 /**
- * GET /api/batches/:id/turnaround?page=&pageSize=
+ * GET /api/batches/:id/turnaround?page=&pageSize=&section=&dept=&spanFrom=&spanTo=&ageBucket=
  *
  * Per-stage statistics over every in-scope row, plus one page of the rows
  * themselves. The statistics deliberately do not follow the pagination -- a
  * median of the fifty rows on screen would be meaningless.
+ *
+ * `section` is which GRNs: ALL, BPAD, VALID or PENDING, the card pressed over
+ * the view -- Accounts (VALID) when not sent. `dept` narrows them to the
+ * register's desks, as on the rows endpoint: IN_BPAD is the Pending GRNs at
+ * BPAD. See ageSectionParam and turnaroundFilters.
+ *
+ * `spanFrom` and `spanTo` are the one span picked on the screen, if exactly one
+ * is: the answer then carries the day-range tabs' figures for it (`ageBuckets`,
+ * over every row in scope). `ageBucket` is a tab pressed: the page of rows, and
+ * `total`, are then that range's alone. See ageSpanParams in
+ * services/turnaround.js.
  */
 resultsRouter.get(
   '/:id/turnaround',
   asyncHandler(async (req, res) => {
+    // Checked before anything is read, so a section this does not know costs
+    // the database nothing.
+    const section = ageSectionParam(req);
     // With the CSD steps switch, which decides the stages measured.
     const [scope, steps] = await Promise.all([resolveScope(req.params.id), csdSteps()]);
     const chain = turnaroundChain(steps.hospital);
+    const { span, bucket } = ageSpanParams(req.query, chain);
 
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, Number(req.query.pageSize) || 50));
 
     const params = [];
-    const where = whereFrom([
-      batchFilter(scope, params),
-      searchFilter(req.query.q, params),
-      BRANCH_SCOPE,
-      ...branchClauses(req, params),
-    ]);
-    // The statistics' population and the page of rows, sent together rather
-    // than one after the other -- neither reads the other's answer.
-    const [population, { rows }] = await Promise.all([
-      turnaroundPopulation(req, scope, req.query.q),
-      query(
-        `${turnaroundSelect(scope)} ${where} ${rowOrder(scope)}
-         LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
-        [...params, pageSize, (page - 1) * pageSize],
-      ),
-    ]);
+    const { clauses, deptJoin } = turnaroundFilters(req, scope, section, params);
+    const where = whereFrom(clauses);
+
+    let population;
+    let rows;
+    let total;
+    if (bucket) {
+      // A range pressed: its rows are known only once every row's dates are in,
+      // so the page is read after the population -- the ids of the range's rows
+      // for this page, in the table's order, then those rows whole.
+      population = await turnaroundPopulation(req, scope, section);
+      const matching = population.filter((row) => inAgeBucket(row, span, bucket));
+      total = matching.length;
+      const ids = matching.slice((page - 1) * pageSize, page * pageSize).map((row) => row.grnId);
+      rows =
+        ids.length === 0
+          ? []
+          : (
+              await query(
+                `${turnaroundSelect(scope, deptJoin)}
+                 ${whereFrom([...clauses, `g.id = ANY($${params.length + 1}::int[])`])}
+                 ${rowOrder(scope)}`,
+                [...params, ids],
+              )
+            ).rows;
+    } else {
+      // The statistics' population and the page of rows, sent together rather
+      // than one after the other -- neither reads the other's answer.
+      [population, { rows }] = await Promise.all([
+        turnaroundPopulation(req, scope, section),
+        query(
+          `${turnaroundSelect(scope, deptJoin)} ${where} ${rowOrder(scope)}
+           LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+          [...params, pageSize, (page - 1) * pageSize],
+        ),
+      ]);
+      total = population.length;
+    }
     const { stages, overall } = summarise(population, chain);
     const { era, impossible, backwards } = dataQuality(population, { chain });
-
-    const total = population.length;
 
     return res.json({
       batchId: scope.id,
       name: scope.name,
+      // Which GRNs these are, as the day-range tabs' span is said below: the
+      // screen draws the last card's answer while a newly pressed card's is on
+      // its way, and has to know which one it is holding.
+      section,
       stages,
       overall,
       quality: {
@@ -2929,6 +3378,9 @@ resultsRouter.get(
       total,
       totalPages: Math.max(1, Math.ceil(total / pageSize)),
       rows: rows.map((r) => mapTurnaroundRow(r, chain)),
+      // The day-range tabs, for the one span asked about: what they count,
+      // over every row in scope, and which of them the rows are narrowed to.
+      ...(span ? { ageSpan: span, ageBucket: bucket, ageBuckets: ageBuckets(population, span) } : {}),
       // Said only once the CSD steps are off: the table then draws the
       // checkpoints of the shorter run, to match the stages above.
       ...stepsEcho(steps.hospital),
@@ -2936,6 +3388,11 @@ resultsRouter.get(
   }),
 );
 
+
+// cheque_edits is added by a migration; until it has been run, the page of
+// rows above fails on it. Say so -- as the ph_ routers do -- rather than
+// "Something went wrong".
+resultsRouter.use(tablesNotMigrated('The cheque details tables'));
 
 /* ==========================================================================
    Correcting a stage date.
@@ -2952,6 +3409,12 @@ resultsRouter.get(
    The eighth is not a report column at all: cheque_clearance_override holds a
    correction to the date derived from the bank statement, and emptying it puts
    the statement's own answer back.
+
+   PATCH /:id/cheque below writes three more -- Cheque No, ChqDate and
+   PaymentDocNo -- from the Accounts screens, behind a tick box of its own, and
+   keeps what they replaced (cheque_edits). Those three are also the only
+   corrections the next upload keeps: see carryChequeEditsFor in
+   services/ingest.js.
    ========================================================================== */
 
 export const ageingRouter = express.Router();
@@ -2990,8 +3453,9 @@ function isCalendarDate(value) {
 /**
  * PATCH /api/ageing/:id/dates
  *
- * Body: any subset of the seven checkpoints, each a yyyy-MM-dd string, or null
- * to clear one. Absent fields are left alone.
+ * Body: any subset of the eight columns above -- the seven checkpoints and
+ * chequeClearanceDate -- each a yyyy-MM-dd string, or null to clear one.
+ * Absent fields are left alone.
  *
  * The day counts are not stored -- they are computed from the dates on every
  * read -- so correcting a date here is all it takes for the row's gaps, the
@@ -3084,6 +3548,145 @@ ageingRouter.patch(
   }),
 );
 
+/**
+ * PATCH /api/ageing/:id/cheque
+ *
+ * Body: any of chequeNo, chqDate (yyyy-MM-dd) and paymentDocNo; '' or null
+ * blanks one; fields left out are not touched. Behind the Edit cheque details
+ * tick box as well as the router's two screens: the screens read the rows, the
+ * tick box is what lets an account write these three (config/screens.js) --
+ * an administrator holds it as every key.
+ *
+ * For a Cheque Prepared GRN only (isChequePrepared in services/chequeEdits.js):
+ * a row with none of the three is refused (409), and so is a save that would
+ * blank all three (400). The tables offer the pencil on those rows alone.
+ *
+ * Written into the report's own columns -- see services/chequeEdits.js for
+ * why -- in one transaction with the history row that keeps what they
+ * replaced, and with CSD's snapshot of the cheque (csd_dispatches), so the CS
+ * Department screen shows the correction too. The row is locked while the
+ * three are read and written, so two people correcting it at once cannot both
+ * record the same "before". The table is taken in ROW EXCLUSIVE mode first,
+ * which an upload's SHARE ROW EXCLUSIVE lock (lockUploadTables in
+ * services/ingest.js) excludes: a write arriving while an upload runs waits
+ * for it, then finds the row replaced -- gone, which answers 404 -- and an
+ * upload arriving while a write runs waits the fraction of a second it takes.
+ * Without that lock the row lock below would be granted under the upload's
+ * table lock, the UPDATE would then wait on the upload, and the upload's
+ * DELETE of the row would wait on the row lock: a deadlock, which Postgres
+ * resolves by aborting one of the two -- the upload, likelier than not.
+ *
+ * The row is found by id alone: like the other writes off these tables (POST
+ * /api/csd, POST /api/records), this does not carry the account's branch grant
+ * (branchFor). The screens only ever offer rows the grant lets the account
+ * see, so the id it sends is one of those.
+ *
+ * Answers the three values as they now stand and the history row written, or
+ * `edit: null` when the body changed nothing -- then nothing is written or
+ * logged.
+ */
+ageingRouter.patch(
+  '/:id/cheque',
+  requireScreen('accounts-cheque-edit'),
+  asyncHandler(async (req, res) => {
+    const ageingId = Number(req.params.id);
+    if (!Number.isInteger(ageingId)) {
+      return res.status(400).json({ error: 'Unknown row.' });
+    }
+    const { given, error } = parseChequeDetails(req.body);
+    if (error) return res.status(400).json({ error });
+
+    const outcome = await withTransaction(async (client) => {
+      // Queue behind an upload, and keep one from starting under this write,
+      // rather than deadlock with it -- see the note above.
+      await client.query('LOCK TABLE vendor_ageing IN ROW EXCLUSIVE MODE');
+      const { rows: found } = await client.query(
+        `SELECT id, grn_number_key, division_key, grn_number, grn_no, cheque_no, chq_date, payment_doc_no
+           FROM vendor_ageing WHERE id = $1 FOR UPDATE`,
+        [ageingId],
+      );
+      if (found.length === 0) return null;
+      const row = found[0];
+      // The row a GRN in Accounts is paired with -- the one the screens show,
+      // and the one the next upload carries a correction onto. Any other (a
+      // GRN's second cheque row, an id sent by hand) is refused: its history
+      // would be carried onto the paired row at the next upload.
+      const { rowCount: paired } = await client.query(
+        'SELECT 1 FROM reconciliation_results WHERE matched_ageing_id = $1 LIMIT 1',
+        [ageingId],
+      );
+      if (paired === 0) return { refused: { status: 409, error: NOT_IN_ACCOUNTS } };
+      const before = chequeSnapshot(row);
+      // The Cheque Prepared GRNs alone, before the save and after it -- see
+      // isChequePrepared. Nothing has been written yet, so refusing here
+      // leaves the row exactly as it was.
+      if (!isChequePrepared(before)) return { refused: { status: 409, error: NOT_PREPARED } };
+      const after = { ...before, ...given };
+      if (!isChequePrepared(after)) return { refused: { status: 400, error: KEEP_ONE } };
+      const changes = chequeChanges(before, after);
+      if (!changes) return { row, after, changes: null, edit: null };
+
+      await client.query(
+        `UPDATE vendor_ageing SET cheque_no = $2, chq_date = $3, payment_doc_no = $4 WHERE id = $1`,
+        [ageingId, after.chequeNo, after.chqDate, after.paymentDocNo],
+      );
+      const { rows: kept } = await client.query(
+        `INSERT INTO cheque_edits
+           (grn_number_key, division_key, cheque_no_from, chq_date_from, payment_doc_no_from,
+            cheque_no_to, chq_date_to, payment_doc_no_to, edited_by, edited_by_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         RETURNING *`,
+        [
+          row.grn_number_key ?? '',
+          // With the number, what the row is known by -- see division_key on
+          // cheque_edits in db/schema.sql.
+          row.division_key ?? '',
+          before.chequeNo,
+          before.chqDate,
+          before.paymentDocNo,
+          after.chequeNo,
+          after.chqDate,
+          after.paymentDocNo,
+          req.user.id,
+          req.user.full_name || req.user.username,
+        ],
+      );
+      // CSD's copy of the cheque, on the GRN's handover if it has one. The GRN
+      // is the one whose result is paired with this row (checked above), and
+      // its handover is keyed on its number and Location -- so another
+      // branch's GRN of the same number keeps its own cheque.
+      await client.query(
+        `UPDATE csd_dispatches c SET cheque_no = $2, chq_date = $3, payment_doc_no = $4
+           FROM reconciliation_results r
+           JOIN grn_transactions g ON g.id = r.grn_transaction_id
+          WHERE r.matched_ageing_id = $1
+            AND c.dpr_no_key = g.dpr_no_key
+            AND c.unit_key = g.unit_key`,
+        [ageingId, after.chequeNo, after.chqDate, after.paymentDocNo],
+      );
+      return { row, after, changes, edit: mapChequeEdit(kept[0]) };
+    });
+
+    if (!outcome) return res.status(404).json({ error: 'That row no longer exists.' });
+    if (outcome.refused) return res.status(outcome.refused.status).json({ error: outcome.refused.error });
+
+    if (outcome.changes) {
+      const grnNo = outcome.row.grn_number || outcome.row.grn_no || `ageing row ${ageingId}`;
+      logActivity(req, {
+        action: 'CHEQUE_EDIT',
+        target: grnNo,
+        summary: `Edited cheque details on GRN ${grnNo}: ${describeChequeChanges(outcome.changes)}`,
+        details: { ageingId, changes: outcome.changes },
+      });
+    }
+    return res.json({ id: ageingId, ...outcome.after, edit: outcome.edit });
+  }),
+);
+
+// cheque_edits is added by a migration. Until it has been run, say so -- as
+// the ph_ routers do -- rather than "Something went wrong".
+ageingRouter.use(tablesNotMigrated('The cheque details tables'));
+
 /* ==========================================================================
    Handed to Records
    --------------------------------------------------------------------------
@@ -3112,8 +3715,9 @@ const FILEABLE = new Set([STATUS.MATCHED, STATUS.MATCHED_WITH_DIFF]);
  * POST /api/records
  *
  * Body: one Valid GRNs row, as the table holds it -- the same shape POST /csd
- * takes, so the two destinations are called the same way. Only dprNo and
- * batchId are kept.
+ * takes, so the two destinations are called the same way. Only dprNo, its
+ * location and batchId are kept: a GRN is its number and its Location, so
+ * Secunderabad's GBMW0000780 and HITECH City's are filed separately.
  *
  * Sending a GRN already filed refreshes its timestamp rather than failing:
  * pressing twice, or sending the same GRN again from a newer upload, is a
@@ -3163,24 +3767,27 @@ recordsRouter.post(
         ? Number(body.batchId)
         : null;
 
+    const location = String(body.location ?? '').trim() || null;
     const { rows } = await query(
-      `INSERT INTO record_dispatches (dpr_no_key, dpr_no, batch_id, sent_by)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (dpr_no_key) DO UPDATE SET
+      `INSERT INTO record_dispatches (dpr_no_key, unit_key, dpr_no, location, batch_id, sent_by)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (dpr_no_key, unit_key) DO UPDATE SET
          dpr_no = EXCLUDED.dpr_no,
+         location = EXCLUDED.location,
          batch_id = EXCLUDED.batch_id,
          sent_by = EXCLUDED.sent_by,
          sent_at = NOW()
        RETURNING id, dpr_no, sent_at`,
-      [key, dprNo, batchId, req.user.id],
+      [key, normKey(location), dprNo, location, batchId, req.user.id],
     );
 
     logActivity(req, {
       action: 'RECORDS_SEND',
       target: rows[0].dpr_no,
-      summary: `Sent GRN ${rows[0].dpr_no} to Records`,
+      summary: `Sent GRN ${rows[0].dpr_no}${location ? ` (${location})` : ''} to Records`,
       details: {
         recordId: rows[0].id,
+        location,
         chequeNo: String(body.chequeNo ?? '').trim() || null,
         vendorName: String(body.vendorName ?? '').trim() || null,
       },

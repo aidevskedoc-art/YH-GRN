@@ -300,3 +300,107 @@ export function dataQuality(rows, { tolerance = 2, chain = HOSPITAL_CHAIN } = {}
 
   return { era, impossible, backwards };
 }
+
+/* --------------------------------------------------------------------------
+   The day-range tabs.
+
+   While exactly one span is picked on the GRN age screen ("Measure … to …"),
+   tabs over the table split its rows by how many days that span took --
+   0–30, 31–60, 61–90, 91–180, 181–365 and above 365 -- and pressing one lists
+   only those rows. The count has to cover every page, not the fifty rows on
+   screen, so the rows are bucketed here, over the whole population the
+   statistics are taken from, by the same daysBetween the stages use and the
+   table's span column reads (spanDays in the client).
+   -------------------------------------------------------------------------- */
+
+/**
+ * The ranges, in whole days, both ends included. A count below nought (a step
+ * that ends before it starts) or a missing date falls in none of them. Kept in
+ * step by hand with AGE_BUCKETS in client/src/services/stages.js, which names
+ * them and buckets the export's rows by the same bounds.
+ */
+export const AGE_BUCKETS = [
+  { key: '0-30', min: 0, max: 30 },
+  { key: '31-60', min: 31, max: 60 },
+  { key: '61-90', min: 61, max: 90 },
+  { key: '91-180', min: 91, max: 180 },
+  { key: '181-365', min: 181, max: 365 },
+  { key: 'over-365', min: 366, max: Infinity },
+];
+
+const AGE_BUCKET_KEYS = new Set(AGE_BUCKETS.map((bucket) => bucket.key));
+
+/** Which range a day count falls in, by its key -- or null for none. */
+export function ageBucketOf(days) {
+  if (days === null || days === undefined || days < 0) return null;
+  return AGE_BUCKETS.find((bucket) => days >= bucket.min && days <= bucket.max)?.key ?? null;
+}
+
+/** The checkpoints a chain measures between: the ends a span on its report can have. */
+export function chainCheckpoints(chain) {
+  return new Set(chain.stages.flatMap((stage) => [stage.from, stage.to]));
+}
+
+/** Every checkpoint there is, for telling a mistyped one from one a chain lacks. */
+const ALL_CHECKPOINTS = chainCheckpoints(HOSPITAL_CHAIN);
+
+/**
+ * The span and range the GRN age request asks for: `spanFrom` and `spanTo`,
+ * two checkpoint keys (the span the client's spanDays measures), and
+ * `ageBucket`, one AGE_BUCKETS key or nothing for every row.
+ *
+ * Refused (400) when a value is not one this knows, so a typo cannot quietly
+ * list every row. A span the chain does not measure -- one picked before the
+ * CSD steps were switched off, ending at a checkpoint the shorter run no longer
+ * has -- is dropped instead, as the screen drops it (spansIn): no tabs, then,
+ * and no range to narrow by.
+ *
+ * @param {object} query the request's query, or any object with those three
+ * @param {object} chain the run the report is measured over
+ * @returns {{ span: {from: string, to: string} | null, bucket: string | null }}
+ */
+export function ageSpanParams(query, chain) {
+  const from = String(query.spanFrom ?? '').trim();
+  const to = String(query.spanTo ?? '').trim();
+  const bucket = String(query.ageBucket ?? '').trim();
+  const fail = (message) => {
+    const err = new Error(message);
+    err.status = 400;
+    throw err;
+  };
+  if ((from || to) && !(ALL_CHECKPOINTS.has(from) && ALL_CHECKPOINTS.has(to))) {
+    fail(`Unknown span "${from}" to "${to}".`);
+  }
+  if (bucket && !AGE_BUCKET_KEYS.has(bucket)) fail(`Unknown day range "${bucket}".`);
+  if (bucket && !from) fail('A day range needs a span to measure.');
+  const measured = chainCheckpoints(chain);
+  const span = from && measured.has(from) && measured.has(to) ? { from, to } : null;
+  return { span, bucket: span && bucket ? bucket : null };
+}
+
+/** Whether a row's day count for `span` falls in the range `bucket`. */
+export function inAgeBucket(row, span, bucket) {
+  return ageBucketOf(daysBetween(row[span.from], row[span.to])) === bucket;
+}
+
+/**
+ * The tabs' figures for `span` over `rows` (the population): per range, how
+ * many rows fall in it and their PayableAmount added up -- and the same over
+ * every row, for the All tab. `payableAmount` is read off each row; a row
+ * without one adds nothing to the amount.
+ */
+export function ageBuckets(rows, span) {
+  const amountOf = (row) => Number(row.payableAmount ?? 0) || 0;
+  const buckets = AGE_BUCKETS.map((bucket) => ({ key: bucket.key, count: 0, amount: 0 }));
+  const byKey = new Map(buckets.map((b) => [b.key, b]));
+  let amount = 0;
+  for (const row of rows) {
+    amount += amountOf(row);
+    const key = ageBucketOf(daysBetween(row[span.from], row[span.to]));
+    if (!key) continue;
+    const bucket = byKey.get(key);
+    bucket.count += 1;
+    bucket.amount += amountOf(row);
+  }
+  return { all: { count: rows.length, amount }, buckets };
+}

@@ -5,6 +5,7 @@ import { BrandLockup } from './components/Brand.jsx';
 import {
   IconActivity,
   IconBank,
+  IconBook,
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
@@ -142,7 +143,7 @@ const NAV = [
   //
   // Every vendor the HIS vendor master -- the correct data -- has ever listed,
   // once each, with its latest details, first: it is the master the reco
-  // below holds FOCUS to, and each reco fills it. Read-only.
+  // below holds FOCUS to, and each reco fills it.
   {
     to: '/vendor-master',
     label: 'Vendor Master',
@@ -167,6 +168,11 @@ const NAV = [
   // poor fit for a panel that can be shut.
   { to: '/users', label: 'User management', icon: IconUsers, end: true, screen: 'users', outside: true },
   { to: '/logs', label: 'Activity logs', icon: IconActivity, end: true, screen: 'logs', outside: true },
+  // How every screen works and what each table's columns mean. No `screen`, so
+  // every signed-in account has it: someone not yet given a screen is the one
+  // most likely to want to read what it does. Last, below the two that
+  // administer the tool, as the one link that is about the others.
+  { to: '/documentation', label: 'Documentation', icon: IconBook, end: true, outside: true },
 ];
 
 /**
@@ -222,6 +228,9 @@ function pageTitle(pathname) {
   }
   if (pathname.startsWith('/users')) return { title: 'User management', crumb: 'Admin / Accounts' };
   if (pathname.startsWith('/logs')) return { title: 'Activity logs', crumb: 'Admin / Monitoring' };
+  if (pathname.startsWith('/documentation')) {
+    return { title: 'Documentation', crumb: 'Help / Every screen and its columns' };
+  }
   return { title: 'GRN Reconciliation', crumb: '' };
 }
 

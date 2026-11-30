@@ -181,12 +181,53 @@ CREATE TABLE IF NOT EXISTS grn_transactions (
 
 CREATE INDEX IF NOT EXISTS idx_grn_batch_key ON grn_transactions (batch_id, dpr_no_key);
 
--- An upload replaces a GRN's stored row by its number, and pairs a new ageing
--- report with the GRNs already on file the same way (services/ingest.js), so
--- lookups go by dpr_no_key alone, across every batch -- the other way round
--- from the index above. One row per number since uploads started replacing --
--- see idx_grn_one_per_key in the one-copy-per-GRN block further down.
+-- An upload replaces a GRN's stored row by its number and Location, and pairs
+-- a new ageing report with the GRNs already on file by number first
+-- (services/ingest.js), so lookups lead with dpr_no_key, across every batch --
+-- the other way round from the index above. One row per number and Location
+-- since uploads started replacing -- see idx_grn_one_per_unit in the
+-- one-copy-per-GRN block further down.
 CREATE INDEX IF NOT EXISTS idx_grn_dpr_no_key ON grn_transactions (dpr_no_key, batch_id DESC);
+
+-- --------------------------------------------------------------------------
+-- One GRN per number AND Location.
+--
+-- The hospitals number some GRN series independently: Secunderabad and HITECH
+-- City each have a GBMW0000780, raised against different vendors for different
+-- bills. Known by its number alone, the pair was one GRN -- an upload kept
+-- whichever row came later in the report and dropped the other without a word.
+-- So a GRN is its number AND the Location the GRN report writes for it
+-- ("YASHODA HEALTHCARE SERVICES LIMITED, SECUNDERABAD"), folded by normKey
+-- (services/normalize.js) -- the same fold, under the same column name, as the
+-- pharmacies' unit_key on ph_grn_transactions. An upload replaces by the pair,
+-- and the unique index further down holds it.
+--
+-- Filled for the rows already stored from the Location they carry; they are
+-- unique by number already, so no two can collide. Not where the GRN is already
+-- on file under that key: such a pair could only have been left by a server
+-- still running the code from before the key existed, and filling this one in
+-- would break the unique index below and take the whole migration with it.
+--
+-- The default is only there to add the column to the rows already stored.
+-- Without it, a server still running the earlier code -- which replaces a GRN
+-- by its number alone, and would delete another Location's GRN of that number
+-- as it went -- has its upload refused outright. The upload here always gives
+-- the key. Idempotent throughout.
+-- --------------------------------------------------------------------------
+ALTER TABLE grn_transactions ADD COLUMN IF NOT EXISTS unit_key TEXT NOT NULL DEFAULT '';
+
+UPDATE grn_transactions g
+   SET unit_key = regexp_replace(upper(COALESCE(g.location, '')), '[^A-Z0-9]', '', 'g')
+ WHERE g.unit_key = ''
+   AND regexp_replace(upper(COALESCE(g.location, '')), '[^A-Z0-9]', '', 'g') <> ''
+   AND NOT EXISTS (
+     SELECT 1 FROM grn_transactions o
+      WHERE o.id <> g.id
+        AND o.dpr_no_key = g.dpr_no_key
+        AND o.unit_key = regexp_replace(upper(COALESCE(g.location, '')), '[^A-Z0-9]', '', 'g')
+   );
+
+ALTER TABLE grn_transactions ALTER COLUMN unit_key DROP DEFAULT;
 
 -- Rows from "02. Vendor ageing report", plus the branch code split out of GRN_NO.
 CREATE TABLE IF NOT EXISTS vendor_ageing (
@@ -279,6 +320,22 @@ ALTER TABLE vendor_ageing ADD COLUMN IF NOT EXISTS adj_pur_return        NUMERIC
 ALTER TABLE vendor_ageing ADD COLUMN IF NOT EXISTS adjusted_jv           NUMERIC(18, 4);
 ALTER TABLE vendor_ageing ADD COLUMN IF NOT EXISTS tds_jv                NUMERIC(18, 4);
 
+-- DivisionCode folded for comparison, as unit_key is on the GRN row. With the
+-- GRN number it is what an ageing row is known and replaced by: GRN_NO is the
+-- division code and the number together ("SE1GBMW0000780"), and Secunderabad's
+-- GBMW0000780 and HITECH City's are two documents of two GRNs -- replaced by
+-- the number alone, a report carrying one would delete the other's rows. The
+-- same column as on ph_vendor_ageing. Filled from DivisionCode for rows stored
+-- before it existed. Idempotent.
+ALTER TABLE vendor_ageing ADD COLUMN IF NOT EXISTS division_key TEXT NOT NULL DEFAULT '';
+
+UPDATE vendor_ageing
+   SET division_key = regexp_replace(upper(COALESCE(division_code, '')), '[^A-Z0-9]', '', 'g')
+ WHERE division_key = ''
+   AND regexp_replace(upper(COALESCE(division_code, '')), '[^A-Z0-9]', '', 'g') <> '';
+
+CREATE INDEX IF NOT EXISTS idx_ageing_grn_division ON vendor_ageing (grn_number_key, division_key);
+
 -- bill_to_audit and bill_handover_to_acc were TEXT holding dd-MM-yyyy, which
 -- displays correctly but cannot be subtracted. Convert in place, guarded on the
 -- current type so a re-run does nothing (to_date() on a DATE would error).
@@ -329,13 +386,13 @@ CREATE INDEX IF NOT EXISTS idx_results_ageing ON reconciliation_results (matched
 -- moved on. A join would either vanish with the batch or quietly start
 -- reporting a different month's numbers against the same handover.
 --
--- Keyed on dpr_no_key, uniquely: the same GRN cannot be queued twice, and that
--- uniqueness is what lets the results query left-join this table without
--- multiplying its rows.
+-- Keyed on the GRN -- dpr_no_key and unit_key, uniquely (see unit_key below):
+-- the same GRN cannot be queued twice, and that uniqueness is what lets the
+-- results query left-join this table without multiplying its rows.
 -- --------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS csd_dispatches (
   id                SERIAL PRIMARY KEY,
-  dpr_no_key        TEXT NOT NULL UNIQUE,
+  dpr_no_key        TEXT NOT NULL,
   dpr_no            TEXT NOT NULL,
   division_code     TEXT,
   dpr_date          DATE,
@@ -387,6 +444,37 @@ ALTER TABLE csd_dispatches ADD COLUMN IF NOT EXISTS stage_by INTEGER REFERENCES 
 -- back to grn_transactions for it. Null on every dispatch made before this
 -- column existed -- there is nothing to backfill it from once the batch is gone.
 ALTER TABLE csd_dispatches ADD COLUMN IF NOT EXISTS location TEXT;
+
+-- That Location folded, as unit_key is on grn_transactions. A handover is for
+-- one GRN, and a GRN is its number and its Location -- Secunderabad's
+-- GBMW0000780 and HITECH City's are two handovers -- so the pair is what is
+-- held unique and what the screens join on, and the UNIQUE on the number alone
+-- this table was created with is dropped.
+--
+-- Filled for the handovers made before it existed from their own Location, and
+-- where they have none (one older than that column) from the GRN on file under
+-- the number, where only one Location has a GRN of it. Idempotent.
+ALTER TABLE csd_dispatches ADD COLUMN IF NOT EXISTS unit_key TEXT NOT NULL DEFAULT '';
+
+UPDATE csd_dispatches
+   SET unit_key = regexp_replace(upper(COALESCE(location, '')), '[^A-Z0-9]', '', 'g')
+ WHERE unit_key = ''
+   AND regexp_replace(upper(COALESCE(location, '')), '[^A-Z0-9]', '', 'g') <> '';
+
+UPDATE csd_dispatches c
+   SET unit_key = one.unit_key
+  FROM (
+    SELECT dpr_no_key, MIN(unit_key) AS unit_key
+      FROM grn_transactions
+     WHERE dpr_no_key <> '' AND unit_key <> ''
+     GROUP BY dpr_no_key
+    HAVING COUNT(DISTINCT unit_key) = 1
+  ) one
+ WHERE c.unit_key = ''
+   AND c.dpr_no_key = one.dpr_no_key;
+
+ALTER TABLE csd_dispatches DROP CONSTRAINT IF EXISTS csd_dispatches_dpr_no_key_key;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_csd_one_per_unit ON csd_dispatches (dpr_no_key, unit_key);
 
 -- The rest of the ageing report's own amount breakdown, and the cheque it was
 -- paid by, snapshotted alongside NetAmt and PayableAmount for the same reason
@@ -462,8 +550,9 @@ ALTER TABLE csd_dispatches ADD COLUMN IF NOT EXISTS reject_remarks TEXT;
 -- with its Send picker back, and it can go to CSD again. See
 -- reopenRejectedFor in services/ingest.js.
 --
--- The dispatch cannot simply be deleted, though. dpr_no_key is UNIQUE on
--- csd_dispatches -- one live handover per GRN, which is what lets every screen
+-- The dispatch cannot simply be deleted, though. The GRN (dpr_no_key and
+-- unit_key) is unique on csd_dispatches -- one live handover per GRN, which is
+-- what lets every screen
 -- join to it without duplicating rows -- so the old rejection has nowhere to
 -- sit alongside the new one, and dropping it would take the reason CSD gave
 -- with it. That reason is the whole point of a rejection. So it is moved here
@@ -501,6 +590,17 @@ CREATE TABLE IF NOT EXISTS csd_rejection_history (
 
 CREATE INDEX IF NOT EXISTS idx_csd_rejection_history_key
   ON csd_rejection_history (dpr_no_key);
+
+-- The GRN's Location folded, as on csd_dispatches: a GRN's history is the
+-- history of its number at its Location, and another Location's GRN of that
+-- number has its own. Filled for rows written before it existed from their own
+-- Location. Idempotent.
+ALTER TABLE csd_rejection_history ADD COLUMN IF NOT EXISTS unit_key TEXT NOT NULL DEFAULT '';
+
+UPDATE csd_rejection_history
+   SET unit_key = regexp_replace(upper(COALESCE(location, '')), '[^A-Z0-9]', '', 'g')
+ WHERE unit_key = ''
+   AND regexp_replace(upper(COALESCE(location, '')), '[^A-Z0-9]', '', 'g') <> '';
 ALTER TABLE csd_dispatches ADD COLUMN IF NOT EXISTS forwarded_by     INTEGER
                                                        REFERENCES users(id) ON DELETE SET NULL;
 
@@ -681,6 +781,34 @@ ALTER TABLE bpad_records DROP COLUMN IF EXISTS vendor_category;
 -- were: register rows, every one of them.
 ALTER TABLE bpad_records ADD COLUMN IF NOT EXISTS in_register BOOLEAN NOT NULL DEFAULT TRUE;
 
+-- The GRN the row was matched to, by its Location: that GRN's unit_key (see
+-- grn_transactions). Two branches can each have a GRN of one number, and the
+-- vendor code tells their register rows apart only where the bills are from
+-- different vendors -- so the upload settles which GRN a row is about by the
+-- register's own Location (grnMatchKeys in routes/batches.js), and the screens
+-- read a GRN's rows back by its number and this.
+--
+-- A row stored before it existed is given its GRN's key where the number and
+-- the vendor code name a single GRN on file. Where they name more than one, the
+-- row is left without, and is replaced the next time the register is uploaded.
+-- Idempotent.
+ALTER TABLE bpad_records ADD COLUMN IF NOT EXISTS unit_key TEXT NOT NULL DEFAULT '';
+
+UPDATE bpad_records b
+   SET unit_key = one.unit_key
+  FROM (
+    SELECT g.dpr_no_key,
+           regexp_replace(upper(COALESCE(g.vendor_code, '')), '[^A-Z0-9]', '', 'g') AS vendor_code_key,
+           MIN(g.unit_key) AS unit_key
+      FROM grn_transactions g
+     WHERE g.unit_key <> '' AND g.dpr_no_key <> ''
+     GROUP BY 1, 2
+    HAVING COUNT(DISTINCT g.unit_key) = 1
+  ) one
+ WHERE b.unit_key = ''
+   AND b.grn_no_key = one.dpr_no_key
+   AND b.vendor_code_key = one.vendor_code_key;
+
 CREATE INDEX IF NOT EXISTS idx_bpad_batch ON bpad_records (batch_id);
 
 -- The results screen reads this by GRN number -- see the BPAD tab in
@@ -714,14 +842,20 @@ CREATE INDEX IF NOT EXISTS idx_bpad_grn_no_key ON bpad_records (grn_no_key, batc
 --
 -- Idempotent, which it has to be: this file is re-run on every migrate. Once
 -- no GRN has rows from two batches it deletes nothing.
+--
+-- One pass over the table, not a MAX per row: this used to be a correlated
+-- subquery, and IS NOT DISTINCT FROM cannot use an index, so every row scanned
+-- the whole table -- at 72,000 rows that held every migrate up for minutes,
+-- even with nothing left to delete, where this takes under a second. PARTITION
+-- BY treats two NULLs as the same key, as IS NOT DISTINCT FROM did.
 -- --------------------------------------------------------------------------
 DELETE FROM bpad_records b
-WHERE b.batch_id < (
-  SELECT MAX(b2.batch_id)
-  FROM bpad_records b2
-  WHERE b2.vendor_code_key IS NOT DISTINCT FROM b.vendor_code_key
-    AND b2.grn_no_key      IS NOT DISTINCT FROM b.grn_no_key
-);
+ USING (
+   SELECT id, batch_id, MAX(batch_id) OVER (PARTITION BY vendor_code_key, grn_no_key, unit_key) AS newest
+     FROM bpad_records
+ ) w
+ WHERE w.id = b.id
+   AND w.batch_id < w.newest;
 
 -- --------------------------------------------------------------------------
 -- One copy per GRN in the other tables too.
@@ -732,13 +866,14 @@ WHERE b.batch_id < (
 -- replaces what is stored for the GRNs and transactions it carries (saveBatch
 -- in services/ingest.js), and this clears away what the old behaviour left:
 --
---   GRN rows      the newest copy of each GRN number is kept;
+--   GRN rows      the newest copy of each GRN -- number and Location (unit_key)
+--                 -- is kept;
 --   results       the newest for each GRN row is kept -- the one the screens
 --                 already showed;
---   ageing rows   for each GRN number, the rows of the newest upload that
---                 carried it -- all of them, one per cheque -- are kept, and a
---                 hand-typed cheque clearance date on an older row moves to the
---                 kept row for the same cheque;
+--   ageing rows   for each GRN number and division (division_key), the rows
+--                 of the newest upload that carried it -- all of them, one per
+--                 cheque -- are kept, and a hand-typed cheque clearance date on
+--                 an older row moves to the kept row for the same cheque;
 --   bank rows     a transaction a newer statement also carries is kept only as
 --                 that statement's copy.
 --
@@ -756,6 +891,7 @@ WHERE b.batch_id < (
 DELETE FROM grn_transactions g
  USING grn_transactions n
  WHERE n.dpr_no_key = g.dpr_no_key
+   AND n.unit_key = g.unit_key
    AND g.dpr_no_key <> ''
    AND (n.batch_id, n.id) > (g.batch_id, g.id);
 
@@ -765,37 +901,40 @@ DELETE FROM reconciliation_results r
    AND (n.batch_id, n.id) > (r.batch_id, r.id);
 
 WITH newest AS (
-  SELECT grn_number_key, MAX(batch_id) AS batch_id
+  SELECT grn_number_key, division_key, MAX(batch_id) AS batch_id
     FROM vendor_ageing
    WHERE grn_number_key <> ''
-   GROUP BY grn_number_key
+   GROUP BY grn_number_key, division_key
 ), carried AS (
-  SELECT DISTINCT ON (o.grn_number_key, o.cheque_no)
-         o.grn_number_key, o.cheque_no, o.cheque_clearance_override
+  SELECT DISTINCT ON (o.grn_number_key, o.division_key, o.cheque_no)
+         o.grn_number_key, o.division_key, o.cheque_no, o.cheque_clearance_override
     FROM vendor_ageing o
-    JOIN newest w ON w.grn_number_key = o.grn_number_key
+    JOIN newest w ON w.grn_number_key = o.grn_number_key AND w.division_key = o.division_key
    WHERE o.batch_id < w.batch_id
      AND o.cheque_clearance_override IS NOT NULL
      AND COALESCE(o.cheque_no, '') <> ''
-   ORDER BY o.grn_number_key, o.cheque_no, o.batch_id DESC, o.id DESC
+   ORDER BY o.grn_number_key, o.division_key, o.cheque_no, o.batch_id DESC, o.id DESC
 )
 UPDATE vendor_ageing n
    SET cheque_clearance_override = c.cheque_clearance_override
   FROM newest w, carried c
  WHERE n.grn_number_key = w.grn_number_key
+   AND n.division_key = w.division_key
    AND n.batch_id = w.batch_id
    AND n.cheque_clearance_override IS NULL
    AND c.grn_number_key = n.grn_number_key
+   AND c.division_key = n.division_key
    AND c.cheque_no = n.cheque_no;
 
 DELETE FROM vendor_ageing o
  USING (
-   SELECT grn_number_key, MAX(batch_id) AS batch_id
+   SELECT grn_number_key, division_key, MAX(batch_id) AS batch_id
      FROM vendor_ageing
     WHERE grn_number_key <> ''
-    GROUP BY grn_number_key
+    GROUP BY grn_number_key, division_key
  ) w
  WHERE o.grn_number_key = w.grn_number_key
+   AND o.division_key = w.division_key
    AND o.batch_id < w.batch_id;
 
 -- The same test clearEarlierBankRows in services/ingest.js applies to a new
@@ -815,10 +954,13 @@ DELETE FROM bank_statement_transactions o
    AND o.deposit_amt     IS NOT DISTINCT FROM n.deposit_amt
    AND o.closing_balance IS NOT DISTINCT FROM n.closing_balance;
 
--- And the rule held from here on. A GRN number that folds to nothing ('') is
--- left out: there is no telling two of those apart.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_grn_one_per_key
-  ON grn_transactions (dpr_no_key) WHERE dpr_no_key <> '';
+-- And the rule held from here on: one row per GRN, its number and its Location
+-- (unit_key, above). A GRN number that folds to nothing ('') is left out: there
+-- is no telling two of those apart. The index on the number alone that this
+-- replaces is dropped -- it is what refused a second Location's GRN of a number.
+DROP INDEX IF EXISTS idx_grn_one_per_key;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_grn_one_per_unit
+  ON grn_transactions (dpr_no_key, unit_key) WHERE dpr_no_key <> '';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_results_one_per_grn
   ON reconciliation_results (grn_transaction_id);
 -- The plain index this replaces.
@@ -855,13 +997,14 @@ ALTER TABLE upload_batches ADD CONSTRAINT upload_batches_has_a_file
 -- upload is gone, this is only ever shown beside the results row it belongs to,
 -- and that row carries its own details.
 --
--- Keyed on dpr_no_key, uniquely, and on the same normKey the reconciliation
--- matches with -- so sending the same GRN twice, or sending it again from a
--- newer upload, refreshes the record rather than adding a second one.
+-- Keyed on the GRN, uniquely -- its number through the same normKey the
+-- reconciliation matches with, and its Location (unit_key, below) -- so sending
+-- the same GRN twice, or sending it again from a newer upload, refreshes the
+-- record rather than adding a second one.
 -- --------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS record_dispatches (
   id         SERIAL PRIMARY KEY,
-  dpr_no_key TEXT NOT NULL UNIQUE,
+  dpr_no_key TEXT NOT NULL,
   dpr_no     TEXT NOT NULL,
   -- Which upload it was read from. SET NULL rather than CASCADE: deleting the
   -- upload must not delete the record that the GRN went to Records.
@@ -871,6 +1014,30 @@ CREATE TABLE IF NOT EXISTS record_dispatches (
 );
 
 CREATE INDEX IF NOT EXISTS idx_record_sent_at ON record_dispatches (sent_at DESC);
+
+-- The GRN's Location, and that Location folded, as on csd_dispatches: a GRN is
+-- its number and its Location, so the pair is what is held unique and what the
+-- screens join on, and the UNIQUE on the number alone this table was created
+-- with is dropped. A GRN filed before these existed is given the key of the
+-- GRN on file under its number, where only one Location has a GRN of it.
+-- Idempotent.
+ALTER TABLE record_dispatches ADD COLUMN IF NOT EXISTS location TEXT;
+ALTER TABLE record_dispatches ADD COLUMN IF NOT EXISTS unit_key TEXT NOT NULL DEFAULT '';
+
+UPDATE record_dispatches d
+   SET unit_key = one.unit_key
+  FROM (
+    SELECT dpr_no_key, MIN(unit_key) AS unit_key
+      FROM grn_transactions
+     WHERE dpr_no_key <> '' AND unit_key <> ''
+     GROUP BY dpr_no_key
+    HAVING COUNT(DISTINCT unit_key) = 1
+  ) one
+ WHERE d.unit_key = ''
+   AND d.dpr_no_key = one.dpr_no_key;
+
+ALTER TABLE record_dispatches DROP CONSTRAINT IF EXISTS record_dispatches_dpr_no_key_key;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_record_one_per_unit ON record_dispatches (dpr_no_key, unit_key);
 
 -- --------------------------------------------------------------------------
 -- Branches, as configured.
@@ -1234,7 +1401,8 @@ ON CONFLICT (side) DO NOTHING;
 -- keyed by the file's own column names. An update merges the file's row over
 -- what is there, so every column the latest file has takes its value from it
 -- -- a blank included -- and a column it does not have keeps the last value
--- given.
+-- given. Values typed over the file's on the screen are kept apart, in
+-- `edits` (below), which no file overwrites.
 --
 -- The three times are when a file was applied (see applied_at below): when the
 -- vendor was first added, when its details last changed, and when a file last
@@ -1252,19 +1420,38 @@ CREATE TABLE IF NOT EXISTS vendor_master (
   updated_at    TIMESTAMPTZ NOT NULL,
   last_seen_at  TIMESTAMPTZ NOT NULL,
   msme_no       TEXT,
+  msme_status   TEXT,
   supply_type   TEXT NOT NULL DEFAULT 'REGULAR',
   inter         TEXT NOT NULL DEFAULT 'NO',
   address       TEXT
 );
 
--- The vendor's MSME number, out of `data` (its MSME_NUMBER column), cleaned
--- the way the reco cleans a value -- a placeholder such as "NA" or "-" is NULL,
--- so a filled one is a real number. What the MSME No and MSME Status columns on
--- every GRN screen read (services/vendorMsme.js). Worked out in JavaScript, by
--- the reco's own cleanValue, and so stored rather than derived in SQL: written
--- with `data` on every apply, and filled for vendors stored before it by `npm
--- run migrate` (see services/vendorMaster.js).
+-- The vendor's MSME number, out of `data` (its MSME_NUMBER column) or the
+-- value typed over it on the screen (`edits` below), cleaned the way the reco
+-- cleans a value -- a placeholder such as "NA" or "-" is NULL, so a filled one
+-- is a real number. What the MSME No column on every GRN screen reads
+-- (services/vendorMsme.js). Worked out in JavaScript, by the reco's own
+-- cleanValue, and so stored rather than derived in SQL: written with `data` on
+-- every apply and with `edits` on every save, and filled for vendors stored
+-- before it by `npm run migrate` (see services/vendorMaster.js).
 ALTER TABLE vendor_master ADD COLUMN IF NOT EXISTS msme_no TEXT;
+
+-- The vendor's MSME Status, out of its ENTERPRISE_TYPE and ENTERPRISE_ACTIVITY
+-- as shown (`data || edits`), by Accounts' "MSME - category" table
+-- (msmeStatusOf in services/vendorMaster.js): ELIGIBLE (MSME - Eligible) for a
+-- micro or small enterprise in manufacturing or services, NOT_ELIGIBLE (MSME -
+-- Not Eligible) for a medium one or a trader, and NON_MSME (Non-MSME) for
+-- anything else, either column blank included. What the MSME Status column and
+-- the MSME dropdown on every GRN screen, and on the Vendor Master screen, read
+-- (services/vendorMsme.js). Stored, and kept up, as msme_no is: written on every
+-- apply and every save, and filled for every vendor by `npm run migrate`, so a
+-- change to the table reaches the vendors already stored. NULL only for a
+-- vendor written by a server that did not know the column, until the next
+-- migration.
+ALTER TABLE vendor_master ADD COLUMN IF NOT EXISTS msme_status TEXT;
+ALTER TABLE vendor_master DROP CONSTRAINT IF EXISTS vendor_master_msme_status_check;
+ALTER TABLE vendor_master ADD CONSTRAINT vendor_master_msme_status_check
+  CHECK (msme_status IN ('ELIGIBLE', 'NOT_ELIGIBLE', 'NON_MSME'));
 
 -- The two details picked by hand on the Vendor Master screen, from a dropdown
 -- each (PATCH /api/vendor-master/:id): the vendor's supply type, STENTS or
@@ -1296,6 +1483,21 @@ ALTER TABLE vendor_master ADD CONSTRAINT vendor_master_inter_check
 -- NULL until somebody saves one, and the screen offers the HIS file's own
 -- ADDRESS until then. Like the two above, applying a file never touches it.
 ALTER TABLE vendor_master ADD COLUMN IF NOT EXISTS address TEXT;
+
+-- Values typed over the HIS file's own on the Vendor Master screen (a row's
+-- Edit, then Save), by column name: {"PAN_NO": "ABCDE1234F"}. JSON null is a
+-- column blanked on purpose. Wherever the master is read -- the screen, its
+-- search, cards and export, and msme_no above -- a column reads its value here
+-- while it has one, and `data`'s otherwise: `data || edits`.
+--
+-- Kept apart from `data` so the file stays the file: applying one updates
+-- `data` as before and never overwrites a value typed here, and the screen
+-- can show what the HIS file says beneath it. A value stops being kept once it
+-- no longer differs -- saved back to the file's value, or brought by a later
+-- file (services/vendorMaster.js) -- and the column follows the file again.
+-- VENDOR_CODE is never typed over: every file and every GRN finds the vendor
+-- by it.
+ALTER TABLE vendor_master ADD COLUMN IF NOT EXISTS edits JSONB NOT NULL DEFAULT '{}';
 
 -- The master's columns, in the order the screen and the export show them: the
 -- latest file's own order, then any column only an earlier file had.
@@ -1506,7 +1708,8 @@ CREATE INDEX IF NOT EXISTS idx_ph_grn_batch_key ON ph_grn_transactions (batch_id
 -- --------------------------------------------------------------------------
 -- One GRN per number AND unit.
 --
--- The hospitals know a GRN by its number alone. The pharmacy units number
+-- The hospitals know a GRN by its number and its Location (unit_key on
+-- grn_transactions), for the same reason. The pharmacy units number
 -- their FeedNos independently, so the same number under two units is two
 -- GRNs, and each is matched to the other reports only with its unit: to a
 -- Vendor Age row filed under the unit's DivisionCode, and to a BPAD row
@@ -1904,3 +2107,96 @@ CREATE TABLE IF NOT EXISTS ph_record_dispatches (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ph_record_one_per_unit ON ph_record_dispatches (dpr_no_key, unit_key);
 CREATE INDEX IF NOT EXISTS idx_ph_record_sent_at ON ph_record_dispatches (sent_at DESC);
+
+-- --------------------------------------------------------------------------
+-- Cheque details typed over by hand.
+--
+-- Cheque No, ChqDate and PaymentDocNo are the Vendor Ageing report's own
+-- columns, and until now nothing in the app wrote them. The Accounts desk can
+-- now type over them on a GRN's row (PATCH /api/ageing/:id/cheque in
+-- routes/results.js, behind the "Edit cheque details" tick box on User
+-- management) on a GRN whose cheque is prepared: a number or date keyed wrong
+-- at source. The value goes into vendor_ageing itself -- not into a column of
+-- its own beside the report's, which would have put a COALESCE into every
+-- reader of the three: the Cheque Prepared cards, the Ageing column, the
+-- Cheque view's grouping, the bank statement match, the GRN age report and
+-- both exports. Written in place, all of them follow.
+--
+-- What the save replaced is kept here: a snapshot of all three before and
+-- after, every save, whichever of the three it touched, with who and when.
+-- The Accounts table reads it for the "Was …" line beneath a changed cell,
+-- and the upload's carry-over (carryChequeEditsFor in services/ingest.js)
+-- writes the newest row's "after" back over the row the next report brings
+-- for the GRN, so the correction outlives the report that would otherwise
+-- undo it -- while that report still has a cheque prepared for the GRN.
+--
+-- Keyed on the GRN number the ageing rows are replaced by, not on the ageing
+-- row: an upload deletes those rows, and a foreign key to one would take the
+-- history with it (csd_rejection_history is keyed the same way, for the same
+-- reason). The editor is kept by name as well as by id, so a deleted account
+-- still reads on the line. Never purged: activity_logs keeps 90 days, and
+-- "what did the report say" has to be answerable for as long as the GRN is
+-- on file.
+-- --------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cheque_edits (
+  id                  SERIAL PRIMARY KEY,
+  grn_number_key      TEXT NOT NULL,
+  cheque_no_from      TEXT,
+  chq_date_from       DATE,
+  payment_doc_no_from TEXT,
+  cheque_no_to        TEXT,
+  chq_date_to         DATE,
+  payment_doc_no_to   TEXT,
+  edited_by           INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  edited_by_name      TEXT,
+  edited_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- The division of the ageing row corrected, folded as vendor_ageing's
+-- division_key is. An ageing row is known and replaced by its GRN number AND
+-- its division -- Secunderabad's SE1GBMW0000780 and HITECH City's
+-- HC1GBMW0000780 are rows of two GRNs -- so its corrections are keyed by both,
+-- as ph_cheque_edits' are, and one branch's correction is never shown or
+-- carried onto the other's row. An edit made before this existed is given the
+-- division of the ageing rows on file under its number, where they are all one
+-- division's. Idempotent.
+ALTER TABLE cheque_edits ADD COLUMN IF NOT EXISTS division_key TEXT NOT NULL DEFAULT '';
+
+UPDATE cheque_edits e
+   SET division_key = one.division_key
+  FROM (
+    SELECT grn_number_key, MIN(division_key) AS division_key
+      FROM vendor_ageing
+     WHERE grn_number_key <> '' AND division_key <> ''
+     GROUP BY grn_number_key
+    HAVING COUNT(DISTINCT division_key) = 1
+  ) one
+ WHERE e.division_key = ''
+   AND e.grn_number_key = one.grn_number_key;
+
+-- Read by number and division now; the index on the number alone it replaces
+-- is dropped.
+DROP INDEX IF EXISTS idx_cheque_edits_grn;
+CREATE INDEX IF NOT EXISTS idx_cheque_edits_grn_division
+  ON cheque_edits (grn_number_key, division_key, edited_at DESC);
+
+-- The pharmacies' (routes/phAgeing.js, over ph_vendor_ageing). A pharmacy
+-- ageing row is known and replaced by its GRN number AND its division
+-- (division_key on ph_vendor_ageing), so its history is keyed by both.
+CREATE TABLE IF NOT EXISTS ph_cheque_edits (
+  id                  SERIAL PRIMARY KEY,
+  grn_number_key      TEXT NOT NULL,
+  division_key        TEXT NOT NULL DEFAULT '',
+  cheque_no_from      TEXT,
+  chq_date_from       DATE,
+  payment_doc_no_from TEXT,
+  cheque_no_to        TEXT,
+  chq_date_to         DATE,
+  payment_doc_no_to   TEXT,
+  edited_by           INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  edited_by_name      TEXT,
+  edited_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_ph_cheque_edits_grn
+  ON ph_cheque_edits (grn_number_key, division_key, edited_at DESC);

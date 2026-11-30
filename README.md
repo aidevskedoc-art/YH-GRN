@@ -100,11 +100,13 @@ hospital twin's key under `ph-`):
 | `upload` | New uploads |
 | `results` | Results, including the GRNS SPAN tab |
 | `accounts-department` | Accounts Department |
+| `accounts-cheque-edit` | Edit cheque details — a permission rather than a screen: the pencil on the cheque columns of GRNs whose cheque is prepared, on Accounts Department and on Results (see [Editing cheque details](#editing-cheque-details)) |
 | `csd` | Hospital CSD — the hospitals' queue on the CS Department screen, hidden while the hospitals' CSD steps are switched off (see [Switching the CSD steps off](#switching-the-csd-steps-off)) |
 | `config` | Configuration |
 | `ph-upload` | Pharmacy Uploads |
 | `ph-results` | Pharmacy Results |
 | `ph-accounts-department` | Ph-Accounts |
+| `ph-accounts-cheque-edit` | Ph-Edit cheque details — the same for Ph-Accounts and Pharmacy Results |
 | `ph-csd` | OP Pharmacy CSD — OP Pharmacy's queue on the CS Department screen, hidden while OP Pharmacy's CSD steps are switched off (see [Switching the CSD steps off](#switching-the-csd-steps-off)) |
 | `ph-config` | Ph-Configuration |
 | `vendor-master` | Vendor Master (see [Vendor Master](#vendor-master)) |
@@ -292,10 +294,15 @@ Of the 94 flagged rows, 2 are genuine bill-number typos
    matching several thousand rows takes a few seconds.
 2. **Results** — opens on **Pending**. The three cards double as tabs. **Needs review** shows the GRN
    value beside the ageing value so a difference can be judged at a glance.
-3. **Export** — downloads the currently selected tab as Excel or CSV. **The workbook is built in the
-   browser**: the API answers with the rows as JSON and nothing else, so it never has to hold a
-   workbook in memory or stream one out. Document numbers are written as text so Excel cannot mangle
-   a bill number like `3610006395` into `3.61E+09`.
+3. **Export** — **Export Excel** opens a list of the sheets the page can write: the view on screen
+   (already ticked), then one per card. Tick the ones wanted, or **Select all**, and **Download**
+   writes one workbook of just those; a single sheet's file is named after it. Every page that
+   exports works this way (`components/ExportMenu.jsx`), each listing its own sheets — Results and
+   Accounts their views and cards, CS Department the whole queue and each stage, Activity logs every
+   entry, the deletions and each category, Vendor Master and HIS vs FOCUS Reco their cards. **The
+   workbook is built in the browser**: the API answers with the rows as JSON and nothing else, so it
+   never has to hold a workbook in memory or stream one out. Document numbers are written as text so
+   Excel cannot mangle a bill number like `3610006395` into `3.61E+09`.
 
    **Pending downloads in the GRN report's own layout** — the same columns, in the same order, with
    the same header spelling — plus one **Remarks** column at the end, left blank for whoever chases
@@ -316,22 +323,41 @@ number appears in several uploads. The database keeps **one copy of each GRN**: 
 what is stored for the GRNs it carries instead of adding a second copy, and anything it says nothing
 about stays as it was.
 
-- **GRN report** — a GRN's row is replaced by the new report's row.
-- **Vendor Ageing report** — a GRN's ageing rows are replaced as a whole group. The report lists a GRN
-  once per cheque and adds rows as payments are made, so the new report's rows are its current
-  payment picture. A hand-typed cheque clearance date carries over to the new row for the same
-  cheque.
+**A GRN is its number plus its Location.** The hospitals number some GRN series independently:
+Secunderabad and HITECH City each have a `GBMW0000780`, for different vendors and bills. Each is
+stored, matched and handed on by itself. Every table that names a GRN carries the GRN report's
+Location folded to letters and digits (`unit_key`), beside its number (`dpr_no_key`). That is the
+same scheme, under the same column names, as OP Pharmacy's. The ageing report files a GRN under
+its branch's DivisionCode (`SE1GBMW0000780`), so an ageing row is known by its number plus the
+DivisionCode, folded the same way (`division_key`).
+
+- **Pairing:** where two Locations share a number, each GRN takes the ageing row whose DivisionCode
+  is its own branch's Branch code on Configuration (`ageingIsGrnsSql` in `services/ingest.js`).
+- **Lone numbers:** a GRN whose number no other Location has is paired with that number's rows as
+  before, whatever division they are filed under.
+
+Before this, an upload kept only the last row of a number in the GRN report. Upload the report again
+after `npm run migrate` to bring back the GRNs that were dropped.
+
+- **GRN report** — a GRN's row (its number at its Location) is replaced by the new report's row.
+- **Vendor Ageing report** — a GRN's ageing rows (its number under one DivisionCode) are replaced as
+  a whole group. The report lists a GRN once per cheque and adds rows as payments are made, so the
+  new report's rows are its current payment picture. A hand-typed cheque clearance date carries
+  over to the new row for the same cheque, and so do Cheque No, Cheque Date and PaymentDocNo typed
+  over on the Accounts rows (see [Editing cheque details](#editing-cheque-details)).
 - **Bank statement** — a transaction the new statement also carries (same dates, reference,
   narration, amounts and closing balance) keeps only the new statement's copy.
-- **BPAD register** — a GRN's register rows are replaced, as before.
+- **BPAD register** — a GRN's register rows are replaced, as before. Where two Locations each have a
+  GRN of the row's vendor and number, the row goes to the one whose branch has the row's Location
+  as its Location (BPAD), and carries that GRN's `unit_key`.
 
 Each GRN has one reconciliation result, rebuilt whenever an upload brings either side of it. So the
 two reports pair up whichever order they arrive in. A GRN paid by several cheques is paired with its
 first ageing row, which carries NetAmt and the payable amount.
 
 Uploading the same report again therefore stores no second copy. Only the values that moved change.
-The upload itself is still recorded. CSD and Records handovers are keyed on the GRN number, so they
-survive, with one exception: a handover CSD **rejected** is reopened whenever an upload carries that
+The upload itself is still recorded. CSD and Records handovers are keyed on the GRN (number and
+Location), so they survive, with one exception: a handover CSD **rejected** is reopened whenever an upload carries that
 GRN again, even the same file. It is archived with CSD's reason, taken off the queue, and the GRN
 reads as unsent. Rows stored before this rule existed are cleaned up by `npm run migrate`: the
 newest copy of each GRN is kept, and each upload's other files stay.
@@ -358,8 +384,8 @@ No cheque is meant for a bill in either of two cases:
   **Pending With User/Status** contains "cash" (for example `LAKSHMI CASH BILLS`). Pending With
   User/Status is only checked when the department is Accounts.
 
-The Accounts table (and its Cheque Not Prepared section) has an **Ageing** column: the days from
-**BillHandOverToAcc** to **ChqDate**.
+The Accounts table (and its Cheque Prepared and Cheque Not Prepared sections) has an **Ageing**
+column: the days from **BillHandOverToAcc** to **ChqDate**.
 
 - **A bill with no cheque date yet** counts to the **Ageing as of** date in the toolbar instead.
   That date starts at today; pick another, a month end for example, and the column recounts at
@@ -375,10 +401,76 @@ The Excel export carries it as BillHandOverToAcc, Ageing (days) and Ageing To ("
 "Cheque date (before handover)", or "As of" the chosen date). It uses the same rule and the same
 as-of date as the screen.
 
+OP Pharmacy (Pharmacy Results and Ph-Accounts) has the same Ageing column, as-of date and
+sorting, plus Age from GRN Date on its BPAD, Pending GRNs at BPAD and GRN Store views, as on the
+hospital pages. One difference: the pharmacy Vendor Age report has no BillHandOverToAcc (the
+column is stored but never filled), so the pharmacy Ageing counts from the BPAD bill status's
+**Accounts Received Date**. That is the same date the pharmacy GRN age view uses for "reached
+Accounts", and every pharmacy GRN in Accounts has one wherever a BPAD status is on file. The
+table and the export head it **Accounts Received Date**. The sort is done on the server
+(`sort`, `dir` and `asOf` on `GET /api/op-pharmacy/results` and `/results/bpad`), the same way
+as for the hospital pages.
+
 A bill with a cheque already prepared stays under Cheque Prepared either way. Both rules are
 checked on every page load, so marking a vendor Inter, or a new BPAD register, moves its bills
-straight away. Pressing a card filters the table to its GRNs. The Excel export's Cheque Prepared
-column uses the same four answers.
+straight away. Pressing Cheque Not Required or Payment Not Required filters the table to its GRNs;
+**Cheque Prepared** and **Cheque Not Prepared** each open a section of their own (see **Cheque
+Prepared section** below). The Excel export's Cheque Prepared column uses the same four answers.
+
+### Cheque status: Cleared, Stale, Uncleared
+
+The Status column on the Accounts rows (hospital and OP Pharmacy) says how the cheque stands with
+the bank, ahead of the CSD or Records stage, which still shows underneath:
+
+- **Cheque cleared**: the bank statement's last movement for the cheque number is a withdrawal.
+- **Stale**: not cleared, and the Cheque Date is more than 90 days before the **Ageing as of**
+  date (today unless changed). When Uncleared also applies, Stale is shown.
+- **Uncleared**: sent on to Bank, Vendor, Purchase Dept, Others or Courier, and not cleared yet.
+
+A cash payment (OP Pharmacy) is never Stale or Uncleared. The three are the cards of the Cheque
+Prepared section (below), counted on the server to the same as-of date. The Excel export's
+**Cheque Status** column (**Bank** on OP Pharmacy sheets) gives the same answer, with "(returned)"
+added where the bank returned the cheque. The client rule is `chequeClearance` in
+`client/src/services/cheque.js`; the SQL is `clearanceClauses` (with `PROGRESS.CLEARED`) in
+`routes/results.js` and `routes/phResults.js`. Keep the three in step.
+
+### Cheque Prepared section
+
+The **Cheque Prepared** card on the Accounts row opens a section of its own, as **Cheque Not
+Prepared** does, on Results, Accounts Department, Pharmacy Results and Ph-Accounts. Choosing
+**Cheque prepared** in the Status dropdown, or **Cheque Prepared** in the View dropdown, opens it
+too, and **Back to …** returns to the view it was opened from (Accounts, from its card). It lists
+the Accounts GRNs whose cheque is prepared, by GRN or by cheque (**Show by**), with the Accounts
+columns, the cheque-edit pencil, the Action dropdown and Select multiple. Its cards:
+
+| Card | The GRNs |
+|---|---|
+| **Cheque Prepared** | Every one in the section; pressing it clears the card and Action filters |
+| **Cheque Cleared** | The bank statement shows the cheque paid |
+| **Uncleared** | Sent on to Bank, Vendor, Purchase Dept, Others or Courier, and not cleared yet |
+| **Stale** | Not cleared, and the Cheque Date is more than 90 days before the Ageing as of date |
+
+The three do not add up to Cheque Prepared: a cheque that is not cleared, not stale and not sent
+on yet is in none of them. Uncleared and Stale count to the **Ageing as of** date, so moving it
+counts them again. They used to be options of the Action dropdown, which no longer offers them; the
+Action dropdown narrows inside the card pressed. Export Excel lists the section's sheet and a sheet
+per card, the Uncleared and Stale titles naming the as-of date.
+
+On the server the cards are the `clearance` parameter (`CLEARED`, `UNCLEARED` or `STALE`, with
+`asOf`) on `GET /api/batches/:id/results`, `GET /api/batches/:id/export` and
+`GET /api/op-pharmacy/results`, ANDed with `progress=CHEQUE_PREPARED` and under `action`; an
+unknown value is refused (400). Their figures, `{ count, cheques, amount }` per card, come from
+`GET /api/batches/:id/cheque-clearance` and `GET /api/op-pharmacy/results/cheque-clearance`
+(`q`, `location`, `msme`, `asOf`), a request of its own because they hang on the as-of date and the
+summary does not. `CLEARANCE_KEYS` in both route files is the list; `action=CLEARED`, `UNCLEARED`
+and `STALE` are still answered, for a page loaded before the change, but are no longer counted for
+the Action dropdown. On the client the cards are `CLEARANCE_CARDS` and the section
+`CHEQUE_PREPARED_VIEW` / `CHEQUE_PREPARED_TAB` in `client/src/services/resultsViews.js`, drawn by
+`components/ClearanceCard.jsx`.
+
+The hospital Accounts table also shows the GRN report's **Warehouse** on every layout. On Show by:
+Cheques it lists every warehouse the cheque's bills came from, comma-separated, since one cheque
+can pay bills from several stores. The export's Accounts sheets carry it after Status.
 
 ### Not Integrated in Accounts
 
@@ -398,8 +490,22 @@ Accounts has received but the Accounts system hasn't picked up yet:
 Pressing the card narrows the BPAD table to those bills. The BPAD card at the head of the row goes
 back to every row. The date moves only this card's count, and its rows while it is pressed. It
 doesn't narrow the rest of the tab, where a bill still at Stores has no Accounts Received Date
-at all. The card follows the search box, Location and MSME filters like the rows do, and Export
+at all. So the **Accounts received from** picker shows only while the card is pressed. A date
+picked there stays when the card is let go: the card still counts from it, and its hint names
+the date. The card follows the search box, Location and MSME filters like the rows do, and Export
 Excel on the BPAD view gives it a sheet of its own, titled with the date it counted from.
+
+While the card is pressed, the table's last column is **Ageing** instead of Age from GRN Date:
+the days from the bill's **Accounts Received Date** to the **Age as of** date in the toolbar
+(today unless changed), or a dash where there is no Accounts Received Date. Age from GRN Date
+stops at the Accounts Received Date for a bill at Accounts, so it doesn't grow once the bill is
+there; Ageing keeps counting for as long as the Vendor Ageing report doesn't list it. Pressing the
+header sorts every page by it on the server (`sort=notIntegratedAge` with `dir` and `asOf` on
+`GET /api/batches/:id/bpad` and `GET /api/op-pharmacy/results/bpad`). The card's Excel sheet has
+the same column, and its title names the as-of date. OP Pharmacy's BPAD view works the same way.
+The rule is `notIntegratedAgeDays` in `client/src/services/ageing.js`; the sort's SQL is
+`BPAD_AGE_SQL` in `routes/results.js` and `BPAD_ROW_AGE_SQL` in `routes/phResults.js`. Keep the
+three in step.
 
 ### Searching
 
@@ -412,6 +518,20 @@ The search applies to whatever else is selected rather than replacing it. The st
 counts, the turnaround statistics and both exports all narrow to the same set, so the numbers on
 screen always describe the rows on screen. It is debounced by 300ms, so typing a vendor name is one
 request rather than one per keystroke.
+
+### Location
+
+The **Location** picker in the page head (Results, Accounts, Pharmacy Results, Ph-Accounts and CS
+Department) opens a list of the configured branches to tick, one or several. The page then shows
+every branch ticked together: a row is in when any one of them claims it, by the same either/or
+as before (DivisionCode equals the branch code, or the GRN report's Location contains the branch's
+Location). **All locations** is no narrowing at all, and taking every tick off goes back to it. The
+cards, tables, option counts and Excel export all follow the ticks, and each tick applies at once.
+
+The client sends one `location` query parameter per branch ticked (`?location=SECUNDERABAD&location=HITECH%20CITY`),
+which Express reads as an array; `branchPick` in `server/src/services/branchScope.js` and
+`phBranchPick` in `server/src/services/phBranchScope.js` take one name or a list. An account tied
+to one branch still sees only that branch, whatever is ticked.
 
 ### Correcting a stage date
 
@@ -428,14 +548,76 @@ behind `requireAdmin`, so the rule holds whether or not the button was on screen
 
 The day counts are never stored — they are computed from the dates on every read — so a correction
 needs nothing else told about it. The row's gaps, the stage medians and p90s, the data-quality counts
-and both exports all recompute from the new date. Only those seven columns are writable; the rest of
+and both exports all recompute from the new date. Only those seven checkpoints and the cheque clearance
+date — eight columns — are writable here; the next section adds the three cheque details, and the rest of
 an ageing row stays exactly as uploaded.
 
 One thing to know: the GRNS SPAN tab no longer offers this for the ageing report's own dates, which
-are corrected at source. Only `PATCH /api/ageing/:id/dates` still writes them. The next Vendor Ageing
+are corrected at source. Only `PATCH /api/ageing/:id/dates` still writes them (ChqDate also through
+`PATCH /api/ageing/:id/cheque`, described in the next section). The next Vendor Ageing
 report that lists the GRN replaces its stored rows with the report's own dates, so a stage date
 written that way doesn't survive it. A cheque clearance date written that way does survive: it
-isn't one of the report's columns, so it carries over to the new row for the same cheque.
+isn't one of the report's columns, so it carries over to the new row for the same cheque. So do
+the three cheque details — Cheque No, Cheque Date and PaymentDocNo — typed over on the Accounts
+rows: those *are* report columns, but the upload re-applies the newest edit to the new row, as the
+next section describes.
+
+### Editing cheque details
+
+**Cheque No**, **Cheque Date** and **PaymentDocNo** come from the Vendor Ageing report, and the
+Accounts desk sometimes knows better — a cheque number or date mistyped at source, a payment
+reference keyed against the wrong cheque. A cheque the report has not drawn up yet waits for the
+report. On a GRN whose cheque is prepared — the Cheque Prepared card's rows, in the Accounts view
+and its Cheque Prepared section shown by GRNs, on **Accounts Department** and on **Results** alike —
+a pencil in the Cheque No cell opens **Edit cheque details**: the three fields, prefilled, an
+**Earlier values** list of every change so far, and **Cancel** / **Save**. Clearing a field blanks it, but at least one of the three
+has to stay filled in; Save stays disabled until something changes; a date that is not a real one is
+refused with `"Cheque Date" must be a real date, or empty to clear it`. **Ph-Accounts** and
+**Pharmacy Results** have the same for OP Pharmacy, where a cash payment is not Cheque Prepared and a
+cash purchase keeps its Cheque No. A GRN with no cheque prepared is not edited: the Cheque Not
+Prepared section leaves the three columns out, and the server refuses such a row (409), a row no GRN
+in Accounts is paired with (409), and a save that would blank all three (400). The Cheque view (one
+row per cheque) and Total GRNS are not editable either.
+
+Under a value that was typed over, the table shows a muted "Was …" line with the earlier value
+("Was blank" when there was none); pointing at it says who changed it and when. The pencil appears
+only on rows the ageing report has — a Pending GRN has no cheque row to edit.
+
+Two tick boxes on User management grant it: **Edit cheque details** under Hospitals
+(`accounts-cheque-edit`) and **Ph-Edit cheque details** under OP Pharmacy (`ph-accounts-cheque-edit`).
+Administrators hold both automatically, as they hold every key. Neither opens a screen of its own,
+so a standard user still needs at least one screen ticked beside them: the two alone are refused
+with the usual "Tick at least one screen, or this account will have nowhere to go."
+
+The routes are `PATCH /api/ageing/:id/cheque` (`server/src/routes/results.js`) and
+`PATCH /api/op-pharmacy/ageing/:id/cheque` (`server/src/routes/phAgeing.js`), each behind its tick
+box's `requireScreen`. The body is any subset of `{ chequeNo, chqDate, paymentDocNo }`, as strings;
+an empty string blanks a field, and a save that changes nothing writes nothing. The values are
+written into the report's own columns of `vendor_ageing` / `ph_vendor_ageing` — there are no
+override columns — and every save takes a full before/after snapshot in `cheque_edits` /
+`ph_cheque_edits`, keyed on the GRN number plus the division (`division_key`) rather than on the
+ageing row, which the next upload deletes. The snapshots feed the "Was …" lines and the dialog's
+list, and unlike `activity_logs` they are never purged. Because the report columns themselves
+change, everything downstream follows without knowing: the Ageing column, Show by: Cheques, the Acc
+to Cheque stage on the GRN age report, the bank statement match on the cheque number, and the
+exports. An edit never moves a GRN between the Cheque Prepared and Cheque Not Prepared cards. The same PATCH copies the three values onto
+the GRN's CSD dispatch (`csd_dispatches` / `ph_csd_dispatches`), so the CS Department row shows the
+correction too.
+
+The next Vendor Ageing upload keeps them. After a report's rows are linked to their results,
+`carryChequeEditsFor` in `services/ingest.js` and `services/phIngest.js` re-applies each GRN's
+newest edit to the ageing row its result pairs with, writing no history row — the report's value is
+already in `cheque_edits`, so it stays visible as "Was …". It does so only while the new report
+still has the GRN as Cheque Prepared: a report that drops the cheque (a cheque cancelled at source)
+has the last word, and the GRN follows it to Cheque Not Prepared. Otherwise the old cheque would come
+back on every upload, with nothing on screen able to take it off. A save goes to Activity logs as
+**Edited cheque details** (hospital) or **Edited pharmacy cheque details** (OP Pharmacy), filed under
+Date corrections beside **Corrected stage dates**, with each change as "Cheque no: before → after".
+
+**To upgrade:** the history is kept in two new tables, `cheque_edits` and `ph_cheque_edits`, which
+`npm run migrate` adds. Stop the server, run `npm run migrate`, rebuild the client (`npm run build`)
+and start it again. Until the migration has been run, the Results and Accounts tables answer with
+the message that the migration is needed, since their rows now read the history alongside them.
 
 ### How the Excel file looks
 
@@ -477,9 +659,36 @@ IndentDate → PO_Date → SecurityDate → GRN_Date → BillToAudit → BillHan
 ```
 
 All seven come from the **ageing report**. The GRN report has no counterpart for any of them, so a
-pending GRN — one with no ageing row — has no turnaround at all. That is why the tab covers the
-**2,249** matched GRNs rather than all 3,467, and why the two non-Pending cards light up when it is
-selected: they are the population being measured.
+pending GRN — one with no ageing row — has no turnaround at all.
+
+### Which GRNs
+
+On Results, the four cards over the view — **Total GRNS**, **BPAD**, **Accounts** and **Pending** —
+choose which GRNs it lists, and pressing one opens nothing: the ring marks the card pressed, and the
+table, its day-range tabs and Export Excel follow it. The view opens on Total GRNS. `section` on
+`GET /api/batches/:id/turnaround` (and on the export's `status=TURNAROUND`) carries the choice:
+
+| `section` | GRNs listed |
+|---|---|
+| `ALL` | every GRN, the Total GRNS card's population |
+| `BPAD` | the GRNs the BPAD register has an entry of its own for (`in_register`), one row per GRN — the BPAD card counts register rows, so a GRN split across invoices is one row here and two there |
+| `VALID` | the Accounts GRNs; the default, which the Accounts Department's GRN age view asks for |
+| `PENDING` | the pending GRNs; sent with `dept=__in_bpad__` once a register is on file, as the Pending view is, so it lists the Pending GRNs at BPAD its card counts |
+
+Accounts and Pending are told apart by whether the GRN has an ageing row (`a.id IS NOT NULL` /
+`IS NULL`), the split the reconciliation records in the status, rather than by `r.status` itself.
+Under the every-upload dedup the planner has no statistics for a status test: it guessed 747 of
+74,748 rows for Accounts (70,243 is true), skipped the cache over the bank-statement lookup, and took
+85 s where the ageing-row test takes about 2 s.
+
+The join to the ageing row is a LEFT one, so a GRN the ageing report does not have yet keeps its row
+with its checkpoint dates, day counts, ageing amounts and cheque columns empty. Nothing is borrowed
+from the GRN report or the register to fill them: a checkpoint read from two files would be two
+definitions under one heading (the rule the OP Pharmacy report keeps too). Its Division falls back to
+the configured branch code and its Bill No to the GRN report's, as on the results table. The
+"predates the turnaround report" notice is shown only with Accounts pressed, where every row should
+have dates. See `ageSectionParam`, `ageSectionFilter` and `turnaroundFilters` in
+`server/src/routes/results.js`.
 
 ### April 2026
 
@@ -527,6 +736,25 @@ By stage: PO → Security 467, Accounts → Cheque 16, Security → GRN 0. `Secu
 troublesome one: of the rows where it precedes the PO, 562 also have it *before the indent*, and it
 sometimes equals the indent date exactly, while 2,459 rows do sit correctly between PO and GRN.
 That looks like a question for whoever owns the ageing report rather than something to code around.
+
+### Day-range tabs
+
+With exactly one span added under **Measure … to …**, tabs above the table split the GRNs by that
+span's days: **All**, **0–30 days**, **31–60 days**, **61–90 days**, **91–180 days**, **181–365
+days** and **Above 365 days**. Each range is whole days with both ends included, and each tab shows
+a count and the PayableAmount added up. Pressing a tab lists only its GRNs; pressing it again, or
+**All**, lists every GRN. A GRN with either date missing, or a negative count, is in no range and
+shows only under All. With no span, or with two or more, the tabs are hidden and their filter is
+dropped. OP Pharmacy's GRN age view has the same tabs.
+
+The counting and the narrowing are done on the server over every row in scope, not the page on
+screen. `spanFrom`, `spanTo` and `ageBucket` on `GET /api/batches/:id/turnaround` and
+`GET /api/op-pharmacy/results/turnaround` carry them, and the answer adds `ageSpan`, `ageBucket` and
+`ageBuckets`. The rows are bucketed by the same `daysBetween` the stages use (`ageSpanParams`,
+`ageBuckets` and `AGE_BUCKETS` in `server/src/services/turnaround.js`). With a tab pressed, that
+range's GRN ids are paged in the table's order and only those rows are read. The client's copy of
+the ranges is `AGE_BUCKETS` in `client/src/services/stages.js`, which names the tabs and narrows
+each range's Export Excel sheet. Keep the two in step.
 
 ### Notes
 
@@ -657,8 +885,9 @@ field as an HIS column and a FOCUS column under a band naming the field, then Re
 date**. The header uses the app's own theme, light or dark, like every other table. Values that
 differ are marked in pale red with bold dark-red text.
 
-**Export Excel** downloads one workbook with a sheet for each card, in the cards' order and under
-their names: **HIS vendors**, **Mismatched**, **Matched** and **Not in FOCUS**. A search on screen
+**Export Excel** lists the cards as sheets to tick — **HIS vendors**, **Mismatched**, **Matched** and
+**Not in FOCUS**, the card on screen ticked — and downloads one workbook with a sheet for each ticked
+card, in the cards' order and under their names. A search on screen
 narrows every sheet, and its text goes into the file name. The field chips don't affect the export,
 because applied to every sheet they would leave **Matched** empty. On each sheet, each field is a
 pair of columns headed with the source files' own column names (`PAN_NO (HIS)`, `PAN No (FOCUS)`)
@@ -720,8 +949,10 @@ the column order: its own columns first, then any column only an earlier file ha
 The tables are:
 
 - `vendor_master`: one row per vendor, its details as JSON keyed by column name, its cleaned MSME
-  number (`msme_no`), and the two details set on the screen: `supply_type` (REGULAR by default, or
-  STENTS) and `inter` (NO by default, or YES).
+  number (`msme_no`), its MSME Status (`msme_status`: `ELIGIBLE`, `NOT_ELIGIBLE` or `NON_MSME`, see
+  below), and the two details set on the screen: `supply_type` (REGULAR by default, or STENTS) and
+  `inter` (NO by default, or YES). Also the values typed over the file's on the screen (`edits`,
+  see [Editing a vendor](#editing-a-vendor)) and the address saved there (`address`).
 - `vendor_master_columns`: the column order.
 - `vendor_master_applies`: one row per file applied: which reco, which sheet, and how many vendors it
   added, updated or left unchanged.
@@ -730,15 +961,39 @@ The tables are:
 GRN table (Total GRNS, Pending, Accounts, BPAD, PR-to-Bank and the CS Department queue), the MSME
 filter and the exports. Each looks up the GRN's vendor code in the master, matched the same way:
 
-- **MSME No** is the vendor's `MSME_NUMBER`, cleaned the way the reco cleans values, so `NA`, `-`
-  or `Not Applicable` counts as no number.
-- **MSME Status** is **MSME** when the vendor has a number and **Non-MSME** when it doesn't.
+- **MSME No** is the vendor's `MSME_NUMBER` (or the one typed over it on this screen), cleaned the
+  way the reco cleans values, so `NA`, `-` or `Not Applicable` counts as no number.
+- **MSME Status** comes from the vendor's `ENTERPRISE_TYPE` and `ENTERPRISE_ACTIVITY` (or the
+  values typed over them on this screen), by Accounts' "MSME - category" table below. The MSME
+  number plays no part. The **MSME** filter offers the same three statuses.
 - **Inter** and **Supply Type** are what is picked for the vendor on this screen.
-- **A vendor the master doesn't have** shows a dash in all four.
+- **A vendor the master doesn't have** shows a dash in all four, and is in none of the MSME
+  filter's choices, only in **All vendors**.
+
+| `ENTERPRISE_TYPE` | `ENTERPRISE_ACTIVITY` | MSME Status |
+| --- | --- | --- |
+| MICRO | SERVICES | MSME - Eligible |
+| MICRO | MANUFACTURING | MSME - Eligible |
+| SMALL | MANUFACTURING | MSME - Eligible |
+| SMALL | SERVICES | MSME - Eligible |
+| MEDIUM | TRADING | MSME - Not Eligible |
+| MEDIUM | MANUFACTURING | MSME - Not Eligible |
+| MEDIUM | SERVICES | MSME - Not Eligible |
+| MICRO | TRADING | MSME - Not Eligible |
+| SMALL | TRADING | MSME - Not Eligible |
+| NA or blank | NA or blank | Non-MSME |
+
+Both values are matched whole, ignoring case and extra spaces, after the reco's cleaning (so `NA`,
+`-` or `Not Applicable` is blank). Anything the table doesn't list is **Non-MSME**: only one of the
+two filled in, a file without either column, or a pair not in the table. The rule is
+`msmeStatusOf` in `server/src/services/vendorMaster.js`. The status is stored in
+`vendor_master.msme_status`, written on every apply and every save on this screen, and worked out
+again for every vendor by `npm run migrate`. So after changing the table, run the migration to
+bring the vendors already stored in line.
 
 Nothing is copied onto the GRNs. The four are looked up on every page load, so a change here shows on
 every GRN of that vendor straight away, both stored GRNs and future uploads. So does a new reco. A
-vendor that a later file leaves out keeps the number it last had.
+vendor that a later file leaves out keeps the number and status it last had.
 
 **Recos not yet applied** are applied oldest first by `npm run migrate`, when the server starts, and
 before each new reco. On the first migration, that means every reco run before the Vendor Master
@@ -759,8 +1014,11 @@ the data:
 - `CREATED_DATE` is not shown, exported or searched.
 - `ADDRESS` is not a column of its own. It is the starting value of the **Address** column
   described below, so there is only one address column. `VENDOR_CODE` and `VENDOR_NAME` come first and stay fixed on the
-left when you scroll sideways. Two columns follow them, each picked on this screen from a dropdown
-and saved at once:
+left when you scroll sideways. **MSME Status** follows them: the vendor's status as worked out
+above, the same one the GRN screens show. It is never typed; correcting `ENTERPRISE_TYPE` or
+`ENTERPRISE_ACTIVITY` and saving changes it. Two columns follow, each picked on this screen from a
+dropdown and saved at once (in a row opened with **Edit**, with **Save**; see
+[Editing a vendor](#editing-a-vendor)):
 
 - **Inter**: **No** or **Yes**. An Inter vendor's bills need no cheque (see **Cheque Not
   Required** below).
@@ -781,12 +1039,56 @@ another. The row shows up to three lines, and the popup has the rest.
 A saved address is never changed by a later reco. The Excel export has it as **Address**, and the
 search box finds it.
 
-No file carries either, so a later reco never changes them. Each change is recorded in the activity
-log under **Vendor Master**, with the value before (`PATCH /api/vendor-master/:id`).
+No file carries either, so a later reco never changes them. Each save is recorded in the activity
+log under **Vendor Master** as **Updated vendor**, with every value before and after (`PATCH
+/api/vendor-master/:id`).
 
-The search box looks in every column shown, Supply Type included. If the files use more than one
-`STATUS` value, there is a card for each. **Export Excel** downloads the vendors on screen, with the
-card and the search applied, as one plain sheet laid out like the screen.
+The search box looks in every column shown, Supply Type included. The **MSME** dropdown beside it
+works as on the GRN screens (**MSME - Eligible**, **MSME - Not Eligible** or **Non-MSME**), and
+narrows the rows and the cards' counts. If the files use more than one `STATUS` value, there is a
+card for each. **Export Excel** lists the cards as sheets to tick (the card on screen ticked) and
+downloads one plain workbook, a sheet per ticked card laid out like the screen, with the search and
+the MSME dropdown applied to each.
+
+### Editing a vendor
+
+Every row ends with an **Action** column, held at the right edge while the table scrolls sideways.
+**Edit** there opens the row: every value it shows goes into a box, except `VENDOR_CODE`, which
+every file and every GRN finds the vendor by. **Inter**, **Supply Type** and the **Address** are part
+of it too: in the open row a pick waits for **Save** like the boxes. **Save** (or Enter in any box
+but the Address, where Enter starts a new line) writes only what changed, in one request; **Cancel**
+closes the row without saving. One row is open at a time, and **Edit** waits while the rows reload.
+Turning the page, searching or pressing a card closes the open row unsaved. Anyone given the Vendor
+Master screen can edit, as with Inter and Supply Type.
+
+A value typed over the HIS file's is kept in `vendor_master.edits`, by column name, beside the
+file's own values in `data`. Everywhere the master is read, the typed value is used in its place
+(`data || edits` in SQL): the screen, its search, cards and export, the cleaned MSME number
+(`msme_no`) behind **MSME No** on the GRN screens, and the MSME Status (`msme_status`) behind
+**MSME Status** and the MSME filter, here and on the GRN screens. Applying a file updates `data`
+as before and never overwrites a typed value. The screen shows the file's own value beneath it as
+**HIS: …**, and in an open row pressing that puts the file's value back in the box.
+
+A typed value stops being kept once it no longer differs. That happens when someone puts the file's
+value back and saves, or when a later file brings the same value; the apply drops it in the same
+transaction. From then on the column follows the file again. A box put back to the file's value is
+saved as a column to put back (`revert`), not as that value: a page left open while a newer file
+arrived would otherwise keep the older value as a typed one. An empty box blanks the column on
+purpose (JSON `null` in `edits`). The **Address** keeps its own rule: the HIS address unchanged, or
+an empty box, means no address of the screen's own. The HIS vs FOCUS Reco is not affected, because
+it compares the HIS file as uploaded.
+
+The body of `PATCH /api/vendor-master/:id` takes `cells: { "<column>": "<value>" | null }` and
+`revert: ["<column>"]`, named as the screen heads the columns (`headers` from `GET
+/api/vendor-master/rows`), beside `supplyType`, `inter` and `address`. A column is in one of the
+two, not both. Values are tidied the way the file's are read: runs of spaces folded to one and
+trimmed, with empty meaning blank. A typed value is at most 500 characters; the file's own value is
+let through at any length. `GET /rows` returns each row's `cells` as shown, plus `his`, the file's
+own value for each typed-over cell keyed by its index in `cells`.
+
+**To upgrade:** stop the server, run `npm run migrate` (it adds `vendor_master.edits`), rebuild the
+client (`npm run build`) and start the server again. Until the migration has run, the Vendor Master
+screen and an HIS vs FOCUS Reco upload answer with a message asking for it.
 
 ---
 

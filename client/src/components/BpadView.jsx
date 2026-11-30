@@ -1,10 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api/client.js';
 import { nextAgeSort, todayIso } from '../services/ageing.js';
-import { BpadAgeDays, bpadAgeHeaderTitle, formatAmountOrDash, formatDate, SortableTh } from './ResultsTable.jsx';
+import {
+  BpadAgeDays,
+  bpadAgeHeaderTitle,
+  formatAmountOrDash,
+  formatDate,
+  NotIntegratedAgeDays,
+  notIntegratedAgeHeaderTitle,
+  SortableTh,
+} from './ResultsTable.jsx';
 import PageSizeSelect, { usePageSize } from './PageSize.jsx';
 import VendorCells, { VENDOR_CELL_COUNT } from './VendorCells.jsx';
 import Loading from './Loading.jsx';
+import TableFrame from './TableFrame.jsx';
+import { allLocations } from './LocationFilter.jsx';
 
 /**
  * The BPAD register's entries for the GRNs in this upload.
@@ -43,6 +53,8 @@ function DateText({ value }) {
 /*
  * The Age from GRN Date cell is BpadAgeDays in ResultsTable.jsx, shared with
  * the Pending GRNs at BPAD view, which shows the same column by the same rule.
+ * On the Not Integrated in Accounts card's rows the column is Ageing instead,
+ * from the Accounts Received Date to the "Age as of" date: NotIntegratedAgeDays.
  */
 
 export default function BpadView({
@@ -63,13 +75,18 @@ export default function BpadView({
   const [pageSize, setPageSize] = usePageSize();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  // The table's sort by Age from GRN Date, `{ key: 'bpadAge', dir }`, or null
-  // for the register's own order -- pressing the column's header sets it (see
+  // The table's sort by its age column, `{ key, dir }`, or null for the
+  // register's own order -- pressing the column's header sets it (see
   // nextAgeSort). Asked of the server with the "Age as of" date, so every page
   // is in that order, and asked again when the date moves. This view's own,
   // like its pager: leaving the tab drops it.
   const [ageSort, setAgeSort] = useState(null);
-  const sortAsOf = ageSort ? ageingAsOf : '';
+  // Which column that is, by the key the server sorts it under: Age from GRN
+  // Date, or the Not Integrated card's Ageing while that card is pressed. A
+  // sort pressed on the one is not applied to the other.
+  const ageKey = notIntegrated ? 'notIntegratedAge' : 'bpadAge';
+  const activeSort = ageSort?.key === ageKey ? ageSort : null;
+  const sortAsOf = activeSort ? ageingAsOf : '';
 
   // The date only narrows the rows while the Not Integrated card is pressed;
   // otherwise moving it re-counts that card and leaves the table as it is.
@@ -103,8 +120,8 @@ export default function BpadView({
         dept,
         notIntegrated,
         accountsFrom,
-        sort: ageSort?.key,
-        sortDir: ageSort?.dir,
+        sort: activeSort?.key,
+        sortDir: activeSort?.dir,
         asOf: sortAsOf,
       })
       .then((next) => {
@@ -112,7 +129,10 @@ export default function BpadView({
         // An answer clears an earlier failure: the error replaces the whole
         // table below, so left standing it would hide every load after it.
         setError('');
-        setData(next);
+        // With whether these are the Not Integrated card's rows, which decides
+        // the age column -- so the register's rows still on screen while the
+        // card's are on their way keep their own Age from GRN Date.
+        setData({ ...next, notIntegratedRows: notIntegrated });
         // The departments the register knows about, handed up to the page that
         // owns the dropdown. It sits in the toolbar with Search and Location
         // rather than over the table, so the control is where every other
@@ -139,7 +159,7 @@ export default function BpadView({
     dept,
     notIntegrated,
     accountsFrom,
-    ageSort,
+    activeSort,
     sortAsOf,
     onDepartments,
     onNotIntegrated,
@@ -148,9 +168,9 @@ export default function BpadView({
   useEffect(load, [load]);
 
   /**
-   * The Age from GRN Date header, pressed: oldest first, then newest first,
-   * then the register's own order. Page 1, since the first page of a new order
-   * is the one that answers it.
+   * The age column's header, pressed: oldest first, then newest first, then
+   * the register's own order. Page 1, since the first page of a new order is
+   * the one that answers it.
    */
   function selectAgeSort(key) {
     setAgeSort((current) => nextAgeSort(current, key));
@@ -161,7 +181,7 @@ export default function BpadView({
   if (loading && !data) return <Loading />;
   if (!data) return null;
 
-  const { rows, total, totalPages } = data;
+  const { rows, total, totalPages, notIntegratedRows } = data;
 
   /*
    * Nothing here at all is worth explaining rather than showing as an empty
@@ -177,7 +197,7 @@ export default function BpadView({
    * upload a file they already have would be wrong, so that case says where
    * the GRNs are instead.
    */
-  if (total === 0 && !q && !location && !msme && !dept && !notIntegrated) {
+  if (total === 0 && !q && allLocations(location) && !msme && !dept && !notIntegrated) {
     return registerOnFile ? (
       <div className="alert alert--info">
         <strong>The BPAD register on file has no entry for any of these GRNs.</strong> They are
@@ -196,8 +216,10 @@ export default function BpadView({
     <>
       {/* The GRNs the register has no entry for are not listed here: they are
           not in BPAD. The Pending GRNs at GRN Store card on the Total GRNS row
-          counts them and shows them when pressed. */}
-      <div className="table-wrap table-wrap--sticky">
+          counts them and shows them when pressed. A desk, the Not Integrated
+          card, a search or a page asks again with these rows still up -- the
+          frame says so over them. */}
+      <TableFrame loading={loading}>
         <table className="table">
           <thead>
             <tr>
@@ -255,15 +277,31 @@ export default function BpadView({
               {/* Days from GRN Date, per desk: Accounts to Accounts Received
                   Date, Stores to the "Age as of" date in the toolbar (today
                   until changed), every other desk to BPAD Received Date. See
-                  bpadAgeDays in services/ageing.js. */}
-              <SortableTh
-                label="Age from GRN Date"
-                sortKey="bpadAge"
-                sort={ageSort}
-                onSort={selectAgeSort}
-                className="table__num"
-                title={bpadAgeHeaderTitle(ageingAsOf)}
-              />
+                  bpadAgeDays in services/ageing.js.
+
+                  On the Not Integrated in Accounts card's rows, Ageing
+                  instead: every one of them is at Accounts, where Age from
+                  GRN Date stops, so it counts on from the Accounts Received
+                  Date to the "Age as of" date. See notIntegratedAgeDays. */}
+              {notIntegratedRows ? (
+                <SortableTh
+                  label="Ageing"
+                  sortKey="notIntegratedAge"
+                  sort={activeSort}
+                  onSort={selectAgeSort}
+                  className="table__num"
+                  title={notIntegratedAgeHeaderTitle(ageingAsOf)}
+                />
+              ) : (
+                <SortableTh
+                  label="Age from GRN Date"
+                  sortKey="bpadAge"
+                  sort={activeSort}
+                  onSort={selectAgeSort}
+                  className="table__num"
+                  title={bpadAgeHeaderTitle(ageingAsOf)}
+                />
+              )}
             </tr>
           </thead>
           <tbody>
@@ -327,13 +365,17 @@ export default function BpadView({
                   <Text value={row.pendReason} />
                 </td>
                 <td className="table__num">
-                  <BpadAgeDays row={row} asOf={ageingAsOf} />
+                  {notIntegratedRows ? (
+                    <NotIntegratedAgeDays row={row} asOf={ageingAsOf} />
+                  ) : (
+                    <BpadAgeDays row={row} asOf={ageingAsOf} />
+                  )}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
-      </div>
+      </TableFrame>
 
       <div className="pager">
         <span className="pager__info">

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api/client.js';
 import Sheet from '../components/Sheet.jsx';
 import Loading from '../components/Loading.jsx';
+import TableFrame from '../components/TableFrame.jsx';
 import { IconPencil, IconPlus, IconTrash } from '../components/icons.jsx';
 import { useConfirm } from '../components/ConfirmDialog.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
@@ -531,7 +532,8 @@ export default function Config() {
       {loading && branches.length === 0 ? (
         <Loading />
       ) : (
-        <div className="table-wrap table-wrap--sticky">
+        /* With the loader over it while the list is read again. See TableFrame. */
+        <TableFrame loading={loading}>
           <table className="table">
             <thead>
               <tr>
@@ -602,7 +604,7 @@ export default function Config() {
               ))}
             </tbody>
           </table>
-        </div>
+        </TableFrame>
       )}
 
       {form && (

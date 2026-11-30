@@ -8,20 +8,38 @@
  * reco cannot be deleted. What FOCUS (Accounts) needs changing to match it is
  * the reco screen's to show.
  *
- * The two things set here are each vendor's Inter (No or Yes) and Supply Type
- * (Regular or Stents), which no file carries -- No and Regular until somebody
- * picks otherwise from the dropdown in its column, which saves at once.
+ * Two things only this screen sets: each vendor's Inter (No or Yes) and
+ * Supply Type (Regular or Stents), which no file carries -- No and Regular
+ * until somebody picks otherwise from the dropdown in its column, which saves
+ * at once.
+ *
+ * The rest can be corrected here too, but VENDOR_CODE, which every file and
+ * every GRN finds the vendor by: a row's Edit (in the Action column) opens all
+ * its values as boxes, and Save writes what changed in one go. A value typed
+ * over the HIS file's own is kept over it -- a later file never overwrites it
+ * -- with the file's value shown beneath it ("HIS: ...") until the two agree
+ * again. See PATCH in server/src/routes/vendorMaster.js.
  *
  * The cards divide the master by its STATUS column, whatever values the files
  * use, when they use more than one.
+ *
+ * MSME Status is the server's, worked out from each vendor's ENTERPRISE_TYPE
+ * and ENTERPRISE_ACTIVITY (msmeStatusOf in services/vendorMaster.js there) --
+ * the status the GRN screens show -- and is never typed: correcting either
+ * column and saving moves it. The MSME dropdown narrows the rows, the cards'
+ * counts and the export to one status, as it does on the GRN screens.
  */
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client.js';
 import { useAuth } from '../context/AuthContext.jsx';
+// The MSME dropdown is commented out below, on request; put both back to restore it.
+// import MsmeFilter from '../components/MsmeFilter.jsx';
 import PageSizeSelect, { usePageSize } from '../components/PageSize.jsx';
 import Sheet from '../components/Sheet.jsx';
 import Loading from '../components/Loading.jsx';
+import TableFrame from '../components/TableFrame.jsx';
+import ExportMenu, { keyedSheets, pickedItems } from '../components/ExportMenu.jsx';
 import {
   VENDOR_PICKED,
   exportVendorMaster,
@@ -48,6 +66,99 @@ const STATUS_TONES = {
 
 /** A cell longer than this wraps rather than widening its column to fit. */
 const LONG_CELL = 40;
+
+/** The longest value a column takes, as the server allows (CELL_MAX in routes/vendorMaster.js). */
+const CELL_MAX = 500;
+
+/**
+ * A value as the server keeps it (typedValue in routes/vendorMaster.js) --
+ * runs of spaces folded to one, trimmed, nothing left as null -- so a box
+ * changed only in its spacing is not a change.
+ */
+const tidyValue = (value) => String(value ?? '').replace(/\s+/g, ' ').trim() || null;
+
+/**
+ * Whether two addresses are the same as they would print: line by line, so an
+ * address broken onto new lines is a change worth saving even when its words
+ * are the HIS file's. Only spaces at the ends of a line are ignored --
+ * printing drops those anyway (see printAddress).
+ */
+const tidyAddress = (s) =>
+  String(s ?? '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join('\n');
+const sameAddress = (a, b) => tidyAddress(a) === tidyAddress(b);
+
+/**
+ * The HIS file's own value for the cell at `index`, when the value shown there
+ * was typed over it on this screen -- `{ value }`, null for a blank -- or null
+ * when the cell shows the file's value. Off the row's `his` (GET /rows).
+ */
+function typedOver(row, index) {
+  const his = row?.his ?? {};
+  return Object.prototype.hasOwnProperty.call(his, index) ? { value: his[index] ?? null } : null;
+}
+
+/**
+ * What the HIS file says, under a value typed over it -- in the row being
+ * edited, a button that puts the file's value back in the box.
+ */
+function HisHint({ value, onUse, disabled }) {
+  const text = value == null || value === '' ? 'blank' : value;
+  if (onUse) {
+    return (
+      <button
+        type="button"
+        className="table__more vm-his"
+        onClick={onUse}
+        disabled={disabled}
+        title="Put back the HIS vendor master's value"
+      >
+        HIS:&nbsp;{text}
+      </button>
+    );
+  }
+  return (
+    <div className="table__sub vm-his" title="Changed on this screen. The HIS vendor master has this.">
+      HIS:&nbsp;{text}
+    </div>
+  );
+}
+
+/**
+ * Scroll the control just focused in the open row clear of the held columns
+ * -- VENDOR_CODE and VENDOR_NAME on the left, Action on the right -- with a
+ * little room to spare. Without it Shift+Tab leaves a box under the left
+ * ones: the browser counts a box under a sticky cell as in view, and passes
+ * over the scroll-margin styles.css asks for. Runs a frame later, after the
+ * browser's own scrolling, and only while the control still has the focus. A
+ * held cell's own control is left alone, and so is a side that has let go on
+ * a narrow window (its `left` or `right` back to auto).
+ */
+function keepClearOfPins(e) {
+  const el = e.target;
+  const td = el.closest?.('td');
+  const wrap = el.closest?.('.table-wrap');
+  if (!td || !wrap || td.classList.contains('table__pin')) return;
+  requestAnimationFrame(() => {
+    if (document.activeElement !== el) return;
+    const held = (cell, side) => Boolean(cell) && getComputedStyle(cell)[side] !== 'auto';
+    const start = wrap.getBoundingClientRect().left + wrap.clientLeft;
+    const lefts = [...td.parentElement.querySelectorAll('td.vm-pin--code, td.vm-pin--name')].filter((c) =>
+      held(c, 'left'),
+    );
+    const action = td.parentElement.querySelector('td.table__pin--action');
+    const edgeLeft = Math.max(start, ...lefts.map((c) => c.getBoundingClientRect().right));
+    const edgeRight = held(action, 'right') ? action.getBoundingClientRect().left : start + wrap.clientWidth;
+    const r = el.getBoundingClientRect();
+    const room = 8;
+    if (r.left < edgeLeft + room) wrap.scrollLeft -= edgeLeft + room - r.left;
+    else if (r.right > edgeRight - room) wrap.scrollLeft += r.right - (edgeRight - room);
+  });
+}
 
 /** dd/MM/yyyy HH:mm from a timestamp, in the browser's own zone. */
 function formatStamp(value) {
@@ -99,19 +210,7 @@ function AddressDialog({ row, name, code, onClose, onSaved }) {
   const [text, setText] = useState(() => vendorAddress(row));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-
-  // Whether two addresses are the same as they would print: line by line, so
-  // an address broken onto new lines is a change worth saving even when its
-  // words are the HIS file's. Only spaces at the ends of a line are ignored --
-  // printing drops those anyway (see printAddress).
-  const tidy = (s) =>
-    String(s ?? '')
-      .replace(/\r\n?/g, '\n')
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .join('\n');
-  const same = (a, b) => tidy(a) === tidy(b);
+  const same = sameAddress;
 
   async function save(e) {
     e.preventDefault();
@@ -189,6 +288,9 @@ export default function VendorMaster() {
   const [view, setView] = useState(ALL_VIEW);
   const [search, setSearch] = useState('');
   const [q, setQ] = useState('');
+  // 'ELIGIBLE', 'NOT_ELIGIBLE', 'NON_MSME', or '' for every vendor -- the MSME
+  // dropdown, a scope like the search. See MsmeFilter.jsx.
+  const [msme, setMsme] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = usePageSize();
   const [loading, setLoading] = useState(true);
@@ -198,6 +300,16 @@ export default function VendorMaster() {
   const [saving, setSaving] = useState({});
   // The vendor whose address popup is open, or null.
   const [addressFor, setAddressFor] = useState(null);
+  // The row open for editing -- its vendor's id, or null -- and what its boxes
+  // hold: `{ cells, inter, supplyType, address }`, `cells` in the order of
+  // `headers`. One row at a time; nothing is written until Save.
+  const [editingId, setEditingId] = useState(null);
+  const [draft, setDraft] = useState(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  // Bumped after a row's Save, to load the page again through the effect
+  // below: with the card, search and page on screen by then, and cancelled
+  // like any other load if they change again.
+  const [reloads, setReloads] = useState(0);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -207,10 +319,28 @@ export default function VendorMaster() {
     return () => clearTimeout(timer);
   }, [search]);
 
-  // Page 7 of one view is rarely a page of the next.
+  // Page 7 of one view, or of one MSME Status, is rarely a page of the next.
   useEffect(() => {
     setPage(1);
-  }, [view]);
+  }, [view, msme]);
+
+  // Anything that brings other rows closes the row being edited, unsaved: its
+  // boxes belong to a row about to leave the screen, and carrying them across
+  // would save changes their author can no longer see.
+  useEffect(() => {
+    setEditingId(null);
+    setDraft(null);
+  }, [view, q, msme, page, pageSize]);
+
+  // And a row the latest answer no longer holds -- taken out of its card or
+  // search by a save -- is closed too, rather than left open with nowhere to
+  // show its Save and Cancel.
+  useEffect(() => {
+    if (editingId !== null && data && !data.rows.some((r) => r.id === editingId)) {
+      setEditingId(null);
+      setDraft(null);
+    }
+  }, [data, editingId]);
 
   const load = useCallback(() => {
     // A newer request supersedes an older one still in flight, so a quick run
@@ -219,9 +349,13 @@ export default function VendorMaster() {
     setLoading(true);
     setError('');
     api
-      .vendorMasterRows({ view, q, page, pageSize })
+      .vendorMasterRows({ view, q, msme, page, pageSize })
       .then((result) => {
-        if (!cancelled) setData(result);
+        if (cancelled) return;
+        setData(result);
+        // A page past the end -- a save just took its only vendor out of the
+        // card or search -- is the last page there is, not an empty table.
+        if (result.page > result.totalPages) setPage(result.totalPages);
       })
       .catch((err) => {
         if (!cancelled) setError(err.message);
@@ -232,9 +366,9 @@ export default function VendorMaster() {
     return () => {
       cancelled = true;
     };
-  }, [view, q, page, pageSize]);
+  }, [view, q, msme, page, pageSize]);
 
-  useEffect(load, [load]);
+  useEffect(load, [load, reloads]);
 
   function pickView(key) {
     // The active card pressed again goes back to every vendor.
@@ -268,16 +402,113 @@ export default function VendorMaster() {
     }
   }
 
-  async function handleExport() {
+  /** "10100014 (ASH PHARMA)": a vendor as a message names it. */
+  function vendorLabel(row) {
+    const code = codeAt >= 0 ? row.cells[codeAt] : '';
+    const name = nameAt >= 0 ? row.cells[nameAt] : '';
+    return code && name ? `${code} (${name})` : code || name || 'This vendor';
+  }
+
+  /** Open a row for editing: every value it shows, in a box. */
+  function startEdit(row) {
+    setError('');
+    setEditingId(row.id);
+    setDraft({
+      cells: row.cells.map((value) => value ?? ''),
+      inter: pickedValue(row, 'inter'),
+      supplyType: pickedValue(row, 'supplyType'),
+      address: vendorAddress(row),
+    });
+  }
+
+  /** Close the open row, writing nothing. */
+  function cancelEdit() {
+    setEditingId(null);
+    setDraft(null);
+  }
+
+  /** One box of the open row changed: a column of the file's, by its index in `headers`. */
+  function editCell(index, value) {
+    setDraft((d) => d && { ...d, cells: d.cells.map((v, i) => (i === index ? value : v)) });
+  }
+
+  /**
+   * Write what changed on the open row -- only that -- in one request, then
+   * reload the page: a STATUS changed moves the cards, and a vendor can leave
+   * the card or search it was found under. Nothing changed simply closes the
+   * row. A refusal is reported above the table, with the row still open to
+   * correct.
+   */
+  async function saveEdit(row) {
+    if (!draft || savingEdit) return;
+    const body = {};
+
+    const cells = {};
+    const revert = [];
+    headers.forEach((header, i) => {
+      if (i === codeAt) return;
+      const value = tidyValue(draft.cells[i]);
+      const over = typedOver(row, i);
+      // A typed value put back to the HIS file's is sent as a column to put
+      // back, not as that value: the file may say something newer by now than
+      // when the page loaded, and the column is to follow the file again.
+      if (over && value === tidyValue(over.value)) revert.push(header);
+      else if (value !== tidyValue(row.cells[i])) cells[header] = value;
+    });
+    if (Object.keys(cells).length > 0) body.cells = cells;
+    if (revert.length > 0) body.revert = revert;
+
+    for (const field of Object.keys(VENDOR_PICKED)) {
+      if (draft[field] !== pickedValue(row, field)) body[field] = draft[field];
+    }
+
+    // The Address as its popup saves it: the HIS address as it stands, or an
+    // empty box, is no address of this screen's own (see AddressDialog).
+    if (!sameAddress(draft.address, vendorAddress(row))) {
+      body.address = !draft.address.trim() || sameAddress(draft.address, row.hisAddress) ? null : draft.address;
+    }
+
+    if (Object.keys(body).length === 0) {
+      cancelEdit();
+      return;
+    }
+    setSavingEdit(true);
+    setError('');
+    try {
+      await api.updateVendor(row.id, body);
+      cancelEdit();
+      setReloads((n) => n + 1);
+    } catch (err) {
+      setError(`${vendorLabel(row)}: ${err.message}`);
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  /** Enter in a box saves the row, as Save does; a new line in the Address box is still a new line. */
+  function onEditKey(e, row) {
+    if (e.key === 'Enter' && e.target.tagName !== 'TEXTAREA') {
+      e.preventDefault();
+      saveEdit(row);
+    }
+  }
+
+  /**
+   * The cards ticked in Export Excel's list (`keys`), as one workbook: a sheet
+   * per card, with the search and the MSME dropdown applied to each. The whole
+   * master's sheet is just "Vendor Master"; a card's says which. See
+   * exportOptions below.
+   */
+  async function handleExport(keys) {
+    const chosen = pickedItems(exportOptions, keys);
+    if (chosen.length === 0) return;
     setExporting(true);
     setError('');
     try {
-      const card = data?.counts && cardsFor(data.counts).find((c) => c.key === view);
       await exportVendorMaster({
-        view,
-        // The whole master's sheet is just "Vendor Master"; a card's says which.
-        label: view === ALL_VIEW ? '' : card?.label,
         q,
+        msme,
+        sheets: chosen.map((card) => ({ view: card.key, label: card.key === ALL_VIEW ? '' : card.label })),
       });
     } catch (err) {
       setError(err.message);
@@ -289,6 +520,7 @@ export default function VendorMaster() {
   function clearFilters() {
     setSearch('');
     setQ('');
+    setMsme('');
     setView(ALL_VIEW);
     setPage(1);
   }
@@ -298,12 +530,20 @@ export default function VendorMaster() {
   const ready = Boolean(data && data.vendorCount > 0);
   const lastApply = data?.lastApply ?? null;
   const cards = ready ? cardsFor(data.counts) : [];
+  // Export Excel's list (components/ExportMenu.jsx): the cards as sheets, each
+  // with its vendor count; the card on screen is ticked when the list opens.
+  const exportOptions = keyedSheets(
+    cards,
+    (card) => card.label,
+    (card) => `${count(card.n)} vendor${card.n === 1 ? '' : 's'}`,
+  );
+  const shownCard = exportOptions.find((option) => option.item.key === view);
   const headers = data?.headers ?? [];
   const codeAt = data?.codeIndex ?? -1;
   const nameAt = data?.nameIndex ?? -1;
   // The same columns, in the same order, as the export writes.
   const layout = vendorMasterLayout(data ?? {});
-  const anyFilter = Boolean(q || view !== ALL_VIEW);
+  const anyFilter = Boolean(q || msme || view !== ALL_VIEW);
 
   /** The pin classes for the column at source index `i`, if it is one of the two held. */
   const pinClass = (i) => {
@@ -348,15 +588,16 @@ export default function VendorMaster() {
               Open HIS vs FOCUS Reco
             </button>
           )}
-          <button
-            className="ghost"
-            type="button"
-            onClick={handleExport}
-            disabled={exporting || !data?.total}
-            title="Every column of the vendors on screen: the card and the search apply"
-          >
-            {exporting ? 'Preparing…' : 'Export Excel'}
-          </button>
+          {/* The cards' sheets to tick, and a workbook of the ticked ones, with
+              every column; the search and MSME apply to each. See handleExport. */}
+          <ExportMenu
+            sheets={exportOptions}
+            defaultKeys={shownCard ? [shownCard.key] : []}
+            onExport={handleExport}
+            busy={exporting}
+            disabled={!ready}
+            title="Choose which cards to download as Excel — a sheet per card, every column, with the search and MSME filter applied"
+          />
         </div>
       </div>
 
@@ -410,9 +651,20 @@ export default function VendorMaster() {
             Columns are headed with the vendor master&rsquo;s own names. <strong>VENDOR_CODE</strong> and{' '}
             <strong>VENDOR_NAME</strong> stay put while the table scrolls sideways. Pick each vendor&rsquo;s{' '}
             <strong>Inter</strong> (No unless changed to Yes) and <strong>Supply Type</strong> (Regular unless
-            changed to Stents) and it is saved at once; a later reco leaves both as they are.
+            changed to Stents) and it is saved at once (in a row opened with <strong>Edit</strong>, with{' '}
+            <strong>Save</strong>); a later reco leaves both as they are. To change anything else, press{' '}
+            <strong>Edit</strong> at the end of the row, change the boxes and press <strong>Save</strong>;{' '}
+            <strong>Cancel</strong>, searching, turning the page or pressing a card drops what is not saved. A value
+            changed here stays when later HIS files arrive, with the file&rsquo;s own shown beneath it.{' '}
+            <strong>MSME Status</strong> is worked out from <strong>ENTERPRISE_TYPE</strong> and{' '}
+            <strong>ENTERPRISE_ACTIVITY</strong> &mdash; Non-MSME when either is blank &mdash; and changes when
+            either is saved.
           </p>
           <div className="toolbar__actions">
+            {/* One MSME Status, or every vendor -- first, as on the GRN screens.
+                Narrows the rows, the cards' counts and the export. Commented
+                out on request; `msme` stays '' (every vendor) meanwhile. */}
+            {/* <MsmeFilter value={msme} onChange={setMsme} /> */}
             <input
               className="field__input search"
               type="search"
@@ -436,99 +688,235 @@ export default function VendorMaster() {
 
       {ready && (
         <>
-          <div className={`table-wrap table-wrap--sticky${loading ? ' is-loading' : ''}`}>
+          {/* With the loader over it while the next rows are on their way --
+              a card, a search or a page. See TableFrame. */}
+          <TableFrame loading={loading}>
             <table className="table vm-table">
               <thead>
                 <tr>
                   {layout.map((c) => (
-                    <th key={c.key} className={pinClass(c.index).trim() || undefined}>
+                    <th key={c.key} className={pinClass(c.index).trim() || undefined} title={c.hint}>
                       {c.label}
                     </th>
                   ))}
+                  {/* Last, and pinned to the right edge, so Edit and Save stay
+                      in reach however far the row is scrolled -- see
+                      .table__pin--action in styles.css. */}
+                  <th className="table__pin table__pin--action">Action</th>
                 </tr>
               </thead>
               <tbody>
                 {data.rows.length === 0 && (
                   <tr>
-                    <td className="table__empty" colSpan={layout.length}>
+                    <td className="table__empty" colSpan={layout.length + 1}>
                       {anyFilter ? 'No vendors match these filters' : 'No vendors in the Vendor Master'}
                     </td>
                   </tr>
                 )}
-                {data.rows.map((row) => (
-                  <tr key={row.id}>
-                    {layout.map((c) => {
-                      if (c.picked) {
-                        return (
-                          <td key={c.key}>
-                            <select
-                              className="stage-select"
-                              value={pickedValue(row, c.picked)}
-                              onChange={(e) => changePicked(row, c.picked, e.target.value)}
-                              disabled={Boolean(saving[row.id])}
-                              aria-label={`${c.label} of ${codeAt >= 0 ? row.cells[codeAt] : 'this vendor'}`}
+                {data.rows.map((row) => {
+                  const editing = editingId === row.id && draft !== null;
+                  const code = codeAt >= 0 ? row.cells[codeAt] : '';
+                  return (
+                    <tr
+                      key={row.id}
+                      className={editing ? 'is-editing' : undefined}
+                      onFocus={editing ? keepClearOfPins : undefined}
+                    >
+                      {layout.map((c) => {
+                        if (c.msmeStatus) {
+                          // The server's, never typed -- the same in the row
+                          // being edited, until its Save works it out again.
+                          return (
+                            <td
+                              key={c.key}
+                              title={editing ? 'Worked out again from ENTERPRISE_TYPE and ENTERPRISE_ACTIVITY on Save' : undefined}
                             >
-                              {Object.entries(VENDOR_PICKED[c.picked].options).map(([key, label]) => (
-                                <option key={key} value={key}>
-                                  {label}
-                                </option>
-                              ))}
-                            </select>
+                              {row.msmeStatus || <span className="table__miss">&mdash;</span>}
+                            </td>
+                          );
+                        }
+                        if (c.picked) {
+                          // In the row being edited the pick waits for Save with
+                          // the rest; anywhere else it is saved the moment it is
+                          // made -- but not while the rows are reloading, whose
+                          // answer could still carry the value from before it.
+                          return (
+                            <td key={c.key}>
+                              <select
+                                className="stage-select"
+                                value={editing ? draft[c.picked] : pickedValue(row, c.picked)}
+                                onChange={(e) =>
+                                  editing
+                                    ? setDraft((d) => d && { ...d, [c.picked]: e.target.value })
+                                    : changePicked(row, c.picked, e.target.value)
+                                }
+                                disabled={editing ? savingEdit : Boolean(saving[row.id]) || savingEdit || loading}
+                                aria-label={`${c.label} of ${code || 'this vendor'}`}
+                              >
+                                {Object.entries(VENDOR_PICKED[c.picked].options).map(([key, label]) => (
+                                  <option key={key} value={key}>
+                                    {label}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                          );
+                        }
+                        if (c.address && editing) {
+                          // The address in a box, saved as its popup saves it --
+                          // see saveEdit -- with the HIS file's a press away.
+                          return (
+                            <td key={c.key} className="vm-address">
+                              <textarea
+                                className="vm-input"
+                                rows={3}
+                                maxLength={1000}
+                                value={draft.address}
+                                onChange={(e) => setDraft((d) => d && { ...d, address: e.target.value })}
+                                disabled={savingEdit}
+                                placeholder="House / building, street, area, city, state, PIN"
+                                aria-label={`Address of ${code || 'this vendor'}`}
+                              />
+                              {row.hisAddress && !sameAddress(draft.address, row.hisAddress) && (
+                                <button
+                                  type="button"
+                                  className="table__more vm-his"
+                                  onClick={() => setDraft((d) => d && { ...d, address: row.hisAddress })}
+                                  disabled={savingEdit}
+                                >
+                                  Use the HIS address
+                                </button>
+                              )}
+                            </td>
+                          );
+                        }
+                        if (c.address) {
+                          // The address -- the one saved here, or the HIS file's
+                          // until one is (see vendorAddress) -- with Edit, which
+                          // opens it in the popup, and Print, which prints it.
+                          const address = vendorAddress(row);
+                          const name = nameAt >= 0 ? row.cells[nameAt] : '';
+                          return (
+                            <td key={c.key} className="vm-address">
+                              <div
+                                className="vm-address__text"
+                                title={row.address ? 'Saved on this screen' : 'From the HIS vendor master'}
+                              >
+                                {address || <span className="table__miss">&mdash;</span>}
+                              </div>
+                              <div className="vm-address__actions">
+                                <button
+                                  type="button"
+                                  className="ghost ghost--sm"
+                                  onClick={() => setAddressFor(row)}
+                                  // Not on rows about to be replaced by a reload:
+                                  // the popup would open on what they held before it.
+                                  disabled={savingEdit || loading}
+                                  title={`Edit ${name || 'this vendor'}'s address`}
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ghost ghost--sm"
+                                  onClick={() => printAddress({ name, address })}
+                                  disabled={!address}
+                                  title={address ? `Print: ${address}` : 'No address to print yet'}
+                                >
+                                  Print
+                                </button>
+                              </div>
+                            </td>
+                          );
+                        }
+                        const value = c.index >= 0 ? row.cells[c.index] : null;
+                        const over = typedOver(row, c.index);
+                        // Long when either value is: the HIS file's under a
+                        // typed one wraps in the same bounded column.
+                        const long = [value, over?.value].some((v) => v && v.length > LONG_CELL);
+                        const className = `${pinClass(c.index)}${c.index >= 0 && c.index === codeAt ? ' table__mono' : ''}${
+                          long ? ' vm-cell--long' : ''
+                        }`.trim();
+                        if (editing && c.index >= 0 && c.index !== codeAt) {
+                          // The value in a box. Under it, once the box differs
+                          // from the HIS file's own value, that value -- pressing
+                          // it puts it back in the box.
+                          const his = over ? over.value : value;
+                          const typed = draft.cells[c.index];
+                          return (
+                            <td key={c.key} className={className || undefined}>
+                              <input
+                                className="vm-input"
+                                value={typed}
+                                maxLength={CELL_MAX}
+                                onChange={(e) => editCell(c.index, e.target.value)}
+                                onKeyDown={(e) => onEditKey(e, row)}
+                                disabled={savingEdit}
+                                autoFocus={c.index === nameAt}
+                                aria-label={`${c.label} of ${code || 'this vendor'}`}
+                              />
+                              {tidyValue(typed) !== tidyValue(his) && (
+                                <HisHint value={his} onUse={() => editCell(c.index, his ?? '')} disabled={savingEdit} />
+                              )}
+                            </td>
+                          );
+                        }
+                        return (
+                          <td key={c.key} className={className || undefined}>
+                            {value || <span className="table__miss">&mdash;</span>}
+                            {over && <HisHint value={over.value} />}
                           </td>
                         );
-                      }
-                      if (c.address) {
-                        // The address -- the one saved here, or the HIS file's
-                        // until one is (see vendorAddress) -- with Edit, which
-                        // opens it in the popup, and Print, which prints it.
-                        const address = vendorAddress(row);
-                        const name = nameAt >= 0 ? row.cells[nameAt] : '';
-                        return (
-                          <td key={c.key} className="vm-address">
-                            <div
-                              className="vm-address__text"
-                              title={row.address ? 'Saved on this screen' : 'From the HIS vendor master'}
+                      })}
+                      <td className="table__pin table__pin--action">
+                        {editing ? (
+                          <div className="vm-actions">
+                            <button
+                              type="button"
+                              className="primary ghost--sm"
+                              onClick={() => saveEdit(row)}
+                              disabled={savingEdit}
+                              title={`Save the changes to ${vendorLabel(row)}`}
                             >
-                              {address || <span className="table__miss">&mdash;</span>}
-                            </div>
-                            <div className="vm-address__actions">
-                              <button
-                                type="button"
-                                className="ghost ghost--sm"
-                                onClick={() => setAddressFor(row)}
-                                title={`Edit ${name || 'this vendor'}'s address`}
-                              >
-                                Edit
-                              </button>
-                              <button
-                                type="button"
-                                className="ghost ghost--sm"
-                                onClick={() => printAddress({ name, address })}
-                                disabled={!address}
-                                title={address ? `Print: ${address}` : 'No address to print yet'}
-                              >
-                                Print
-                              </button>
-                            </div>
-                          </td>
-                        );
-                      }
-                      const value = c.index >= 0 ? row.cells[c.index] : null;
-                      const long = value && value.length > LONG_CELL;
-                      const className = `${pinClass(c.index)}${c.index >= 0 && c.index === codeAt ? ' table__mono' : ''}${
-                        long ? ' vm-cell--long' : ''
-                      }`.trim();
-                      return (
-                        <td key={c.key} className={className || undefined}>
-                          {value || <span className="table__miss">&mdash;</span>}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
+                              {savingEdit ? 'Saving…' : 'Save'}
+                            </button>
+                            <button
+                              type="button"
+                              className="ghost ghost--sm"
+                              onClick={cancelEdit}
+                              disabled={savingEdit}
+                              title="Close the row without saving"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="ghost ghost--sm"
+                            onClick={() => startEdit(row)}
+                            // One row at a time: opening a second would throw
+                            // away the first one's unsaved changes. And not
+                            // while the rows reload -- after a save they still
+                            // hold what it replaced, and the boxes would open on
+                            // that, for the next Save to write back.
+                            disabled={editingId !== null || savingEdit || loading}
+                            title={
+                              editingId !== null
+                                ? 'Save or cancel the row being edited first'
+                                : `Edit the details of ${vendorLabel(row)}`
+                            }
+                          >
+                            Edit
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
-          </div>
+          </TableFrame>
 
           <div className="pager">
             <span className="pager__info">

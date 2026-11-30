@@ -34,9 +34,16 @@ const QUEUE_CHECK_MS = 60_000;
 export default function NoAccess() {
   const { user, logout, screens, refresh } = useAuth();
   const navigate = useNavigate();
-  // Granted something, and none of it open: only a switched-off queue does that.
+  // Where the account could go, if anywhere: the first screen it holds that
+  // opens one. A tick box such as Edit cheque details rides on another
+  // screen's rows and has no address of its own, so it counts for nothing here
+  // -- firstScreenPath answers /no-access for it as for an empty list.
   const granted = user?.screens ?? [];
-  const queueSwitchedOff = screens.length === 0 && granted.length > 0;
+  const next = firstScreenPath(screens);
+  // Granted a screen, and none of them open now: only a switched-off queue
+  // does that. Asked of what opens a screen rather than of the lists' lengths,
+  // so an account holding a queue and a tick box still reads as the queue's.
+  const queueSwitchedOff = next === '/no-access' && firstScreenPath(granted) !== '/no-access';
   // The screen each queue's switch is on, so the account is pointed at the one
   // that hid its own queue -- the hospitals' and OP Pharmacy's are different.
   const switchedOffOn = [
@@ -52,10 +59,10 @@ export default function NoAccess() {
     return () => clearInterval(timer);
   }, [queueSwitchedOff, refresh]);
 
-  // Somewhere to go after all. firstScreenPath only answers /no-access for an
-  // empty list, so this cannot send the account back here.
-  if (user && screens.length > 0) {
-    return <Navigate to={firstScreenPath(screens)} replace />;
+  // Somewhere to go after all. Only a real address is followed: /no-access is
+  // this page, and going there from here would loop.
+  if (user && next !== '/no-access') {
+    return <Navigate to={next} replace />;
   }
 
   return (

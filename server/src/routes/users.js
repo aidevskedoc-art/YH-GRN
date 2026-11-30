@@ -18,6 +18,7 @@ import {
   ROLE_KEYS,
   DEPARTMENTS,
   isScreen,
+  isCompanion,
   isDepartment,
 } from '../config/screens.js';
 
@@ -243,7 +244,9 @@ usersRouter.post(
     }
 
     const screens = cleanScreens(req.body?.screens);
-    if (role === 'USER' && screens.length === 0) {
+    // Nothing ticked, or only tick boxes that open no screen (isCompanion):
+    // either way the account would have nowhere to go.
+    if (role === 'USER' && screens.every(isCompanion)) {
       return res
         .status(400)
         .json({ error: 'Tick at least one screen, or this account will have nowhere to go.' });
@@ -406,7 +409,8 @@ usersRouter.patch(
 
     if ('screens' in req.body) {
       const screens = cleanScreens(req.body.screens);
-      if (role === 'USER' && isActive && screens.length === 0) {
+      // As on create: an empty list, or one of tick boxes that open no screen.
+      if (role === 'USER' && isActive && screens.every(isCompanion)) {
         return res
           .status(400)
           .json({ error: 'Tick at least one screen, or this account will have nowhere to go.' });

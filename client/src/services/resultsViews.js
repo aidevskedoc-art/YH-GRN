@@ -16,6 +16,7 @@
 import { chequePrepared } from './cheque.js';
 import { awaitsAccounts, stepsOnIn } from './csdSteps.js';
 import { titleForStatus } from './exporter.js';
+import { AGE_BUCKETS } from './stages.js';
 
 /**
  * The GRNs the ageing report has picked up. Both matched statuses at once: a
@@ -33,18 +34,12 @@ export const VALID = 'VALID';
  *
  * The one view that is not a bucket: every other names a population with a
  * count and a value, which is what a stat card shows, and this measures
- * elapsed time over one of those populations. Hence `card: false` on its tab
- * below -- it belongs in the view dropdown but not in the row of cards.
+ * elapsed time over one of those populations -- on the results screen,
+ * whichever of the four counts over it is pressed; on the Accounts
+ * Department, Accounts. Hence `card: false` on its tab below -- it belongs in
+ * the view dropdown but not in the row of cards.
  */
 export const TURNAROUND = 'TURNAROUND';
-
-/**
- * The bucket the ageing report measures. Every GRN with an ageing row has the
- * stage dates, and that is exactly the Accounts bucket -- so on the turnaround
- * view the Accounts card is marked active, answering "what is this counting?"
- * rather than going dead because no bucket is selected.
- */
-export const TURNAROUND_SCOPE = VALID;
 
 /**
  * Every GRN in scope, pending and valid together -- the upload as it arrived,
@@ -152,9 +147,9 @@ export function isAccountsDept(dept) {
  *
  * The last card on the BPAD row, after every desk -- a share of the Accounts
  * desk's bills, though it does not stand beside that card. Pressing
- * it narrows the register's table to those bills, and the "Accounts received
- * from" date beside it counts them from that day's Accounts Received Date to
- * the latest. Its figure comes back with the BPAD rows (see
+ * it narrows the register's table to those bills and shows the "Accounts
+ * received from" date in the toolbar, which counts them from that day's
+ * Accounts Received Date to the latest. Its figure comes back with the BPAD rows (see
  * bpadNotIntegratedSummary in routes/results.js), not with the summary.
  *
  * `id` is its key on the page's CARD_BY_ID, unlike any status, desk or
@@ -200,6 +195,30 @@ export function isAccountsFromDay(value) {
 export const ACCOUNTS_TAB = { status: VALID, label: 'Accounts', hint: 'Found in the ageing report' };
 
 /**
+ * The Cheque Prepared section: the Accounts GRNs with a cheque drawn up,
+ * divided by where each cheque stands with the bank -- Cheque Cleared,
+ * Uncleared and Stale (CLEARANCE_CARDS below). Opened by the Cheque Prepared
+ * card on the Accounts row, as Cheque Not Prepared opens its own (`opens` on
+ * CHEQUE_CARDS), and a view of its own on both screens, so Back returns to
+ * Accounts.
+ *
+ * Its own key, never the API's, for the reason CHEQUE_NOT_PREPARED_VIEW below
+ * is: the rows are asked for as `rowStatus` with `progress` -- VALID and
+ * CHEQUE_PREPARED, the Cheque Prepared card's own rows -- and so are the
+ * export's sheets (see sectionSheets). Unlike that section it reads by cheque
+ * as well as by GRN: its bills have a cheque to fold them under.
+ */
+export const CHEQUE_PREPARED_VIEW = 'CHEQUE_PREPARED_VIEW';
+export const CHEQUE_PREPARED_TAB = {
+  status: CHEQUE_PREPARED_VIEW,
+  label: 'Cheque Prepared',
+  hint: 'Accounts GRNs with a cheque drawn up',
+  rowStatus: VALID,
+  progress: 'CHEQUE_PREPARED',
+  tone: 'dept',
+};
+
+/**
  * The Cheque Not Prepared section: the Accounts GRNs with something to pay and
  * no cheque drawn up yet, divided by the vendor's Supply Type -- Stents or
  * Regular, as the Vendor Master says. Opened by the Cheque Not Prepared card on
@@ -222,8 +241,20 @@ export const CHEQUE_NOT_PREPARED_TAB = {
   tone: 'dept',
 };
 
-/** The views whose rows are Accounts rows: Accounts itself, and the section inside it. */
-export const isAccountsSection = (status) => status === VALID || status === CHEQUE_NOT_PREPARED_VIEW;
+/** The views whose rows are Accounts rows: Accounts itself, and the two sections inside it. */
+export const isAccountsSection = (status) =>
+  status === VALID || status === CHEQUE_PREPARED_VIEW || status === CHEQUE_NOT_PREPARED_VIEW;
+
+/**
+ * The section a view is -- Cheque Prepared or Cheque Not Prepared, as its tab
+ * above -- or null for Accounts itself and every other view. The pages ask for
+ * a section's rows by its `rowStatus` and `progress` in place of their own.
+ */
+export function accountsSectionTab(status) {
+  if (status === CHEQUE_PREPARED_VIEW) return CHEQUE_PREPARED_TAB;
+  if (status === CHEQUE_NOT_PREPARED_VIEW) return CHEQUE_NOT_PREPARED_TAB;
+  return null;
+}
 
 /**
  * A view's count off the summary: its own figure, or -- for a view defined by
@@ -275,10 +306,77 @@ export function cardShown(card, summary, selected = '') {
 }
 
 /**
+ * The Cheque Prepared section's cards past its own: where each cheque stands
+ * with the bank, as the Status column (Bank on the pharmacy tables) says it --
+ * chequeClearance in services/cheque.js:
+ *
+ *   Cheque Cleared  the bank statement shows it paid, or a hand correction
+ *                   says so.
+ *   Uncleared       not cleared, and Accounts have sent it on -- to the bank,
+ *                   the vendor, the purchase department, others or a courier.
+ *   Stale           not cleared, and its Cheque Date is more than 90 days
+ *                   before the "Ageing as of" date. Ahead of Uncleared where
+ *                   both apply, as in the column, so no GRN is in two.
+ *
+ * They used to be options of the Action dropdown. As cards they narrow the
+ * section the way the Supply Type cards narrow Cheque Not Prepared, and the
+ * Action dropdown narrows on top. Each is one value of the rows endpoint's
+ * `clearance` parameter, and its figure comes from the cheque-clearance
+ * endpoint, counted to the page's "Ageing as of" date -- so moving that date
+ * moves Stale and Uncleared, on the cards as in the column.
+ *
+ * They do not add up to the section: a cheque still in the building, neither
+ * cleared nor stale, is in none of them, and its Status says nothing about the
+ * bank either.
+ *
+ * Coloured as the Status column's pills are -- cleared green, uncleared amber,
+ * stale red. `id` is the card's key on the pages' CARD_BY_ID, prefixed so it
+ * cannot meet a status, stage or progress key there.
+ */
+export const CLEARANCE_CARDS = [
+  {
+    id: 'CLEARANCE_CLEARED',
+    clearance: 'CLEARED',
+    label: 'Cheque Cleared',
+    hint: 'Paid, as the bank statement shows',
+    tone: 'approved',
+  },
+  {
+    id: 'CLEARANCE_UNCLEARED',
+    clearance: 'UNCLEARED',
+    label: 'Uncleared',
+    hint: 'Sent on, not cleared yet',
+    tone: 'queued',
+  },
+  {
+    id: 'CLEARANCE_STALE',
+    clearance: 'STALE',
+    label: 'Stale',
+    hint: 'Over 90 days from the Cheque Date, not cleared',
+    tone: 'rejected',
+  },
+];
+
+/** The section's row: its own count, then the three cards above. */
+export const CHEQUE_PREPARED_ROW = [CHEQUE_PREPARED_VIEW, ...CLEARANCE_CARDS.map((card) => card.id)];
+
+/** The three values of `clearance`, as CLEARANCE_CARDS spells them. */
+export const CLEARANCE_KEYS = CLEARANCE_CARDS.map((card) => card.clearance);
+
+/**
+ * A Cheque Prepared card's figures, `{ count, cheques, amount }`, off the
+ * cheque-clearance answer (`figures`) -- zeros until it arrives.
+ */
+export function clearanceCardFigure(card, figures) {
+  return figures?.[card.clearance] ?? { count: 0, cheques: 0, amount: 0 };
+}
+
+/**
  * The Accounts Department's two ways of reading its Accounts table.
  *
- * GRN view is a row per GRN, as the results screen shows it, without the
- * cheque's own columns; its cards lead with GRN counts. Cheque view is a row
+ * GRN view is a row per GRN, as the results screen shows it, with the cheque's
+ * number, date and payment document but not its Account No; its cards lead
+ * with GRN counts. Cheque view is a row
  * per cheque -- the bills one cheque pays folded together, their PayableAmount
  * summed into a Cheque Amount -- and its cards lead with cheque counts.
  *
@@ -382,15 +480,22 @@ export const CHEQUE_CARDS = [
       const grns = summary?.progress?.CHEQUE_PREPARED?.count ?? 0;
       return `For ${grns.toLocaleString('en-IN')} GRN${grns === 1 ? '' : 's'}`;
     },
+    // Opens its own section (CHEQUE_PREPARED_TAB), split by where each cheque
+    // stands with the bank, as the card beside it opens Cheque Not Prepared.
+    // `splitBy` is how the card's tooltip names that split.
+    opens: CHEQUE_PREPARED_VIEW,
+    splitBy: 'Cheque Cleared, Uncleared and Stale',
   },
   // Opens its own section (CHEQUE_NOT_PREPARED_TAB), split by Supply Type,
   // rather than narrowing the table in place. Keeps its progress key, so it
-  // still counts off the summary and the Accounts workbook still gets its sheet.
+  // still counts off the summary and the Accounts workbook still gets its sheet
+  // -- as does Cheque Prepared beside it.
   {
     progress: 'CHEQUE_NOT_PREPARED',
     label: 'Cheque Not Prepared',
     hint: 'Open by Stents / Regular',
     opens: CHEQUE_NOT_PREPARED_VIEW,
+    splitBy: 'Stents and Regular',
   },
   // The bills no cheque is meant for, whatever they owe: the vendor is marked
   // Inter on the Vendor Master screen, or the BPAD register has the bill in
@@ -498,6 +603,33 @@ export function progressCardFigures(card, summary, byCheque) {
   }
   if (byCheque) return { value: card.value(summary), hint: card.hint(summary) };
   return { value: grns, hint: leadFigures({ grns, cheques: card.value(summary) }, false).sub };
+}
+
+/**
+ * What a section's head card prints, for the view: `{ value, amount, hint }`.
+ * Cheque Prepared's leads with its cheque count on Cheque view, as the card on
+ * the Accounts row that opens it does (progressCardFigures); every other head
+ * -- Accounts, Cheque Not Prepared -- reads its GRN count and its own hint.
+ */
+export function headCardFigures(tab, summary, byCheque) {
+  const figure = tabFigure(tab, summary) ?? { count: 0, amount: 0 };
+  const card = tab.progress ? CHEQUE_CARDS.find((c) => c.progress === tab.progress) : null;
+  if (card && typeof card.value === 'function') {
+    const { value, hint } = progressCardFigures(card, summary, byCheque);
+    return { value, amount: figure.amount ?? 0, hint };
+  }
+  return { value: figure.count ?? 0, amount: figure.amount ?? 0, hint: tab.hint };
+}
+
+/**
+ * What a Cheque Prepared card prints, for the view: the cheque count leading
+ * on Cheque view and the GRN count on GRN view, the other on the line below --
+ * as on the Accounts row. `figures` is the cheque-clearance answer.
+ */
+export function clearanceCardFigures(card, figures, byCheque) {
+  const { count = 0, cheques = 0, amount = 0 } = clearanceCardFigure(card, figures);
+  const { value, sub } = leadFigures({ grns: count, cheques }, byCheque);
+  return { value, amount, sub };
 }
 
 /** What a CSD stage card on the Accounts row prints, for the view. */
@@ -674,13 +806,18 @@ export const PROGRESS_LABELS = {
   OTHERS: 'Sent to Others',
   COURIER: 'Sent to Courier',
   RECORDS: 'Sent to Records',
-  // Ahead of Cheque cleared, which is the next thing that happens to a cheque
-  // once it exists. Read off the ageing report's own cheque columns rather
-  // than recorded here -- see CHEQUE_PREPARED in routes/results.js.
+  // Read off the ageing report's own cheque columns rather than recorded here
+  // -- see CHEQUE_PREPARED in routes/results.js. The Status dropdown's.
   CHEQUE_PREPARED: 'Cheque prepared',
   CHEQUE_NOT_PREPARED: 'Cheque not prepared',
   CHEQUE_NOT_REQUIRED: 'Cheque not required',
   PAYMENT_NOT_REQUIRED: 'Payment not required',
+  // Where a prepared cheque stands with the bank -- chequeClearance in
+  // services/cheque.js. Kept for their wording only: they are the Cheque
+  // Prepared section's cards now (CLEARANCE_CARDS), and the Action dropdown no
+  // longer offers them (see actionFilterOptions).
+  UNCLEARED: 'Uncleared',
+  STALE: 'Stale',
   CLEARED: 'Cheque cleared',
 };
 
@@ -734,6 +871,12 @@ function byProgressOrder(a, b) {
 /** The cheque cards' own keys: the cards' question, not a place a row gets to. */
 const CHEQUE_PROGRESS = new Set(CHEQUE_CARDS.map((card) => card.progress));
 
+/**
+ * Cheque cleared, Uncleared and Stale: the Cheque Prepared section's cards, so
+ * never Action options -- left off even if a server still counts them.
+ */
+const CLEARANCE_PROGRESS = new Set(CLEARANCE_KEYS);
+
 /** What the other cards setting `progress` are called on the row. */
 const CARD_LABELS = Object.fromEntries([
   ...CSD_CARDS.map((card) => [card.stage, card.label]),
@@ -774,7 +917,10 @@ export function progressFilterOptions(summary, selected = '') {
  * It narrows on top of whichever card or Status value is selected rather than
  * replacing it -- Cheque Prepared on the cards, then CSD received here, is the
  * bills with a cheque that CSD have received. So it offers every Status value
- * but the cheque three, which are the cards' question.
+ * but the cheque ones, which are the cards' question: whether a cheque exists
+ * (CHEQUE_CARDS), and where a prepared one stands with the bank -- Cheque
+ * cleared, Uncleared and Stale, the Cheque Prepared section's cards
+ * (CLEARANCE_CARDS), left off here even when the counts carry them.
  *
  * `counts` is the rows response's `actionCounts` (see ACTION_KEYS in
  * routes/results.js): how many rows each option leaves inside the card and
@@ -800,7 +946,9 @@ export function progressFilterOptions(summary, selected = '') {
  * the selected card and is not there at all on a view with no counts.
  */
 export function actionFilterOptions(counts, { stepsOn = true, selected = '', rejected } = {}) {
-  const known = counts ? Object.keys(counts) : PROGRESS_ORDER.filter((key) => !CHEQUE_PROGRESS.has(key));
+  const known = (counts ? Object.keys(counts) : PROGRESS_ORDER.filter((key) => !CHEQUE_PROGRESS.has(key))).filter(
+    (key) => !CLEARANCE_PROGRESS.has(key),
+  );
   const rejectedLeft = rejected ?? counts?.REJECTED ?? 0;
   const keys = stepsOn
     ? known
@@ -833,6 +981,18 @@ export function actionFilterOptions(counts, { stepsOn = true, selected = '', rej
  * `canCsd` is the caller's canHandToCsd(can) -- canHandToPhCsd(can) on the
  * pharmacy tables -- and these are predicates rather than hooks.
  */
+
+/**
+ * What a hospital results row is known by on the page: its GRN number AND its
+ * Location. Branches number some GRN series independently -- Secunderabad and
+ * HITECH City each have a GBMW0000780, against different vendors -- so keyed
+ * by the number alone, ticking, sending or keying one of the two rows would do
+ * it to both. The server knows a GRN the same way (see "What a GRN is known
+ * by" in server/src/services/ingest.js).
+ */
+export function grnKeyOf(row) {
+  return `${row.dprNo ?? ''}|${row.location ?? ''}`;
+}
 
 /**
  * Whether this account may hand GRNs to CSD, and take them back again.
@@ -975,7 +1135,8 @@ function cardSheet(card) {
       return narrowedSheet(BPAD, deptLabel(card.dept), { dept: card.dept });
     // The register's Accounts bills the ageing report has no GRN for, from the
     // date picked beside the card -- which the title names, since the same
-    // card counts a different set of bills from a different date.
+    // card counts a different set of bills from a different date. The date
+    // their Ageing counts to joins the title in sectionSheets.
     case 'notIntegrated':
       return {
         ...narrowedSheet(BPAD, card.label, {
@@ -1000,6 +1161,18 @@ function cardSheet(card) {
         }),
         title: `${titleForStatus(CHEQUE_NOT_PREPARED_VIEW)} — ${card.label}`,
       };
+    // The Cheque Prepared section's Cheque Cleared, Uncleared and Stale: that
+    // section's rows, narrowed by where the cheque stands with the bank, under
+    // that section's title. Stale and Uncleared count to the "Ageing as of"
+    // date the export is handed, as the cards do (see exportSection).
+    case 'clearance':
+      return {
+        ...narrowedSheet(CHEQUE_PREPARED_TAB.rowStatus, card.label, {
+          progress: CHEQUE_PREPARED_TAB.progress,
+          clearance: card.clearance,
+        }),
+        title: `${titleForStatus(CHEQUE_PREPARED_VIEW)} — ${card.label}`,
+      };
     default:
       return null;
   }
@@ -1023,10 +1196,9 @@ function cardSheet(card) {
  * The ageing view is the exception to all of it: one sheet, its own. The four
  * counts on that row are the only cards on either screen that do not divide
  * the view they stand over -- they are the reconciliation's populations, and
- * this view measures elapsed time across one of them (see TURNAROUND_SCOPE).
- * So a sheet per card there would hand back four sheets of GRNs with no day
- * counts on them, under a file named for the ageing report, which is three
- * reports nobody asked for and one that does not say what the name says.
+ * pressing one chooses which of them this view measures. So its sheet is the
+ * report over the GRNs of the card pressed (`ageSection` below), titled with
+ * that card, and no sheet per card follows it.
  */
 export function sectionSheets(tab, cards, options = {}) {
   /*
@@ -1039,8 +1211,24 @@ export function sectionSheets(tab, cards, options = {}) {
    * `pendingInBpad` is that same register: with one on file, the Pending
    * figure counts the bills it places, so the Pending sheets carry the filter
    * that selects them and hold the rows the card claims.
+   *
+   * `ageSpan` is the one span the GRN age view's day-range tabs measure
+   * (ageTabSpan in services/stages.js), or null while they are hidden: with
+   * one, that view's sheet is followed by a sheet per range -- see
+   * ageBucketSheets.
+   *
+   * `ageSection` is the GRNs that view measures, as `{ section, dept, label }`
+   * -- the card pressed over it, the register desk its rows are asked with
+   * (IN_BPAD for the Pending GRNs at BPAD, or ''), and the card's name -- or
+   * null where no card chooses them (the Accounts Department, which measures
+   * Accounts). See ageSectionSheet.
+   *
+   * `ageingAsOf` is the page's "as of" date (yyyy-MM-dd), and the sheets
+   * whose rows or figures hang on it say it in their titles: the Cheque
+   * Prepared section's Stale and Uncleared, which list different cheques on a
+   * different date, and Not Integrated in Accounts, whose Ageing counts to it.
    */
-  const { labelFor, pendingInBpad = false } = options;
+  const { labelFor, pendingInBpad = false, ageSpan = null, ageSection = null, ageingAsOf = '' } = options;
   const rename = (sheet, card) => {
     const label = labelFor?.(card);
     if (!label || label === sheet.sheetName) return sheet;
@@ -1054,6 +1242,14 @@ export function sectionSheets(tab, cards, options = {}) {
   };
   const placed = (sheet) =>
     pendingInBpad && sheet.status === 'PENDING' && !sheet.dept ? { ...sheet, dept: IN_BPAD } : sheet;
+  const dated = (sheet) => {
+    if (!ageingAsOf) return sheet;
+    if (sheet.clearance === 'STALE' || sheet.clearance === 'UNCLEARED') {
+      return { ...sheet, title: `${sheet.title} (as of ${dayMonthYear(ageingAsOf)})` };
+    }
+    if (sheet.notIntegrated) return { ...sheet, title: `${sheet.title} — Ageing as of ${dayMonthYear(ageingAsOf)}` };
+    return sheet;
+  };
 
   const ownCard = { kind: 'bucket', ...tab };
   // A view defined by a progress key asks for that key's rows under the status
@@ -1064,7 +1260,10 @@ export function sectionSheets(tab, cards, options = {}) {
     sheetName: tab.label,
     title: titleForStatus(tab.status),
   };
-  if (tab.status === TURNAROUND) return [own];
+  if (tab.status === TURNAROUND) {
+    const measured = ageSection ? ageSectionSheet(own, ageSection) : own;
+    return [measured, ...ageBucketSheets(measured, ageSpan)];
+  }
   const rest = (cards ?? [])
     // A card holding two filters -- the Not Required pair -- is a sheet for
     // each, in the order it shows them.
@@ -1083,9 +1282,43 @@ export function sectionSheets(tab, cards, options = {}) {
           sheet.status === own.status &&
           sheet.progress === own.progress &&
           (card.kind === 'bucket' ||
-            (!sheet.dept && !sheet.register && !sheet.supplyType && !sheet.notIntegrated))
+            (!sheet.dept && !sheet.register && !sheet.supplyType && !sheet.notIntegrated && !sheet.clearance))
         ),
     )
-    .map(({ sheet, card }) => placed(rename(sheet, card)));
+    .map(({ sheet, card }) => dated(placed(rename(sheet, card))));
   return [placed(rename(own, ownCard)), ...rest];
+}
+
+/**
+ * The GRN age view's sheet over the GRNs a card chose (`ageSection`, see
+ * sectionSheets): the view's own sheet asking for that section's rows -- and
+ * the desk's, where the Pending card counts by one -- titled with the card, so
+ * the file says which GRNs it measures and two sections' files are not named
+ * alike. The sheet keeps the view's name: it is still that one report.
+ */
+function ageSectionSheet(viewSheet, { section, dept, label }) {
+  return {
+    ...viewSheet,
+    section,
+    ...(dept ? { dept } : {}),
+    title: `${viewSheet.title} — ${label}`,
+  };
+}
+
+/**
+ * The GRN age view's day-range tabs as Export Excel sheets, for after the
+ * view's own (`viewSheet`): one per range of the one span the tabs measure
+ * (`span`) -- none without one, when the tabs are hidden. Each is the view's
+ * sheet narrowed to that range (`ageBucket`), which the sheet's loader applies
+ * by the range's bounds (sheetRows in services/exporter.js, and Pharmacy
+ * Results' own), titled with the range so the file says which it is.
+ */
+export function ageBucketSheets(viewSheet, span) {
+  if (!viewSheet || !span) return [];
+  return AGE_BUCKETS.map((bucket) => ({
+    ...viewSheet,
+    ageBucket: bucket.key,
+    sheetName: bucket.label,
+    title: `${viewSheet.title} — ${bucket.label}`,
+  }));
 }

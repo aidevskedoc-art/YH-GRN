@@ -40,9 +40,11 @@ async function migrate() {
   // every one stored before it existed. Not SQL in schema.sql: the vendor code
   // has to be matched exactly as an upload matches it, and that rule lives in
   // JavaScript (codeKey).
-  const { applied, msmeNumbers } = await backfillVendorMaster();
+  const { applied, msmeDetails } = await backfillVendorMaster();
   if (applied > 0) console.log(`Vendor Master: applied ${applied} earlier reco run(s).`);
-  if (msmeNumbers > 0) console.log(`Vendor Master: filled in the MSME number of ${msmeNumbers} vendor(s).`);
+  if (msmeDetails > 0) {
+    console.log(`Vendor Master: filled in the MSME number or MSME Status of ${msmeDetails} vendor(s).`);
+  }
 
   const { username, password, fullName } = config.seedAdmin;
   const passwordHash = await bcrypt.hash(password, 10);

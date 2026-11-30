@@ -26,6 +26,8 @@ import { api } from '../api/client.js';
 import FileDrop from '../components/FileDrop.jsx';
 import PageSizeSelect, { usePageSize } from '../components/PageSize.jsx';
 import Loading from '../components/Loading.jsx';
+import TableFrame from '../components/TableFrame.jsx';
+import ExportMenu, { keyedSheets, pickedItems } from '../components/ExportMenu.jsx';
 import { IconAlert, IconArrowRight, IconPlus, IconX } from '../components/icons.jsx';
 import { exportMsmeReco, MSME_STATUS_LABELS } from '../services/exporter.js';
 import { singlePress } from '../services/press.js';
@@ -286,15 +288,28 @@ export default function MsmeReco() {
     }
   }
 
-  async function handleExport() {
+  /**
+   * Export Excel's list (components/ExportMenu.jsx): the cards themselves, so
+   * the list always has the sheets the screen has, each with its count. The
+   * card on screen is ticked when the list opens.
+   */
+  const exportOptions = keyedSheets(
+    VIEWS,
+    (v) => v.label,
+    (v) => (data?.counts ? `${count(data.counts[v.key])} vendor${data.counts[v.key] === 1 ? '' : 's'}` : undefined),
+  );
+  const shownCard = exportOptions.find((option) => option.item.key === view);
+
+  /** The cards ticked in Export Excel's list (`keys`), as one workbook, a sheet per card. */
+  async function handleExport(keys) {
+    const chosen = pickedItems(exportOptions, keys);
+    if (chosen.length === 0) return;
     setExporting(true);
     setError('');
     try {
-      // One workbook, a sheet per card -- the cards themselves are the list,
-      // so the file always has the sheets the screen has.
       await exportMsmeReco({
         q,
-        cards: VIEWS.map((v) => ({ label: v.label, status: v.key === ALL_VIEW ? null : v.key })),
+        cards: chosen.map((v) => ({ label: v.label, status: v.key === ALL_VIEW ? null : v.key })),
       });
     } catch (err) {
       setError(err.message);
@@ -350,17 +365,16 @@ export default function MsmeReco() {
               )}
             </button>
           )}
-          {/* Enabled on the whole run, not the card on screen: the workbook
-              carries every card, so an empty card is no reason to refuse it. */}
-          <button
-            className="ghost"
-            type="button"
-            onClick={handleExport}
-            disabled={exporting || !data?.counts?.ALL}
-            title="One workbook, with a sheet for each card"
-          >
-            {exporting ? 'Preparing…' : 'Export Excel'}
-          </button>
+          {/* Enabled on the whole run, not the card on screen: any card can be
+              ticked in its list, so an empty card is no reason to refuse it. */}
+          <ExportMenu
+            sheets={exportOptions}
+            defaultKeys={shownCard ? [shownCard.key] : []}
+            onExport={handleExport}
+            busy={exporting}
+            disabled={!data?.counts?.ALL}
+            title="Choose which cards to download as Excel — one workbook, a sheet per card ticked"
+          />
         </div>
       </div>
 
@@ -554,7 +568,9 @@ export default function MsmeReco() {
 
       {run && (
         <>
-          <div className={`table-wrap table-wrap--sticky${loading ? ' is-loading' : ''}`}>
+          {/* With the loader over it while the next rows are on their way --
+              a card, a field, a search or a page. See TableFrame. */}
+          <TableFrame loading={loading}>
             <table className="table msme-table">
               {/* The Excel file's two header rows: a band naming each field
                   over its HIS and FOCUS columns, headed with the source
@@ -632,7 +648,7 @@ export default function MsmeReco() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableFrame>
 
           <div className="pager">
             <span className="pager__info">

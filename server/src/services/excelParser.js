@@ -158,6 +158,7 @@ export function readGrnReport(buffer) {
     const dprNo = toText(get('DPR.NO'));
     if (!dprNo) continue; // skip blank spacers and any trailing total row
 
+    const location = toText(get('LOCATION'));
     rows.push({
       sourceRowNo: i + 1,
       slNo: toNumber(get('SL.NO')),
@@ -176,7 +177,12 @@ export function readGrnReport(buffer) {
       billAmount: toNumber(get('BILL.AMOUNT')),
       transportAmount: toNumber(get('TRANSPORT AMOUNT')),
       totalAmount: toNumber(get('TOTAL AMOUNT')),
-      location: toText(get('LOCATION')),
+      location,
+      // The Location folded: with dprNoKey, what the GRN is known by. Branches
+      // number some GRN series independently -- Secunderabad and HITECH City
+      // each have a GBMW0000780 -- so the number alone is not one GRN. See
+      // unit_key on grn_transactions in db/schema.sql.
+      unitKey: normKey(location),
       addAmount: toNumber(get('ADD.AMOUNT')),
       dedAmount: toNumber(get('DED.AMOUNT')),
     });
@@ -220,6 +226,10 @@ export function readAgeingReport(buffer) {
       sourceRowNo: i + 1,
       division: toText(get('DIVISION')),
       divisionCode,
+      // DivisionCode folded: with grnNumberKey, what the row is known and
+      // replaced by -- SE1GBMW0000780 and HC1GBMW0000780 are two branches'
+      // documents. See division_key on vendor_ageing in db/schema.sql.
+      divisionKey: normKey(divisionCode),
       storeName: toText(get('STORENAME')),
       vendorName: toText(get('VENDORNAME')),
       vendorNameKey: normVendorName(get('VENDORNAME')),

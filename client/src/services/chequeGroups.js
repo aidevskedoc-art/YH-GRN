@@ -7,6 +7,7 @@
  * the server, since a cheque's bills are spread across the whole table.
  */
 import { api } from '../api/client.js';
+import { grnKeyOf } from './resultsViews.js';
 
 /** A cheque this big would be a data problem, not a payment run. */
 const GROUP_PAGE_SIZE = 200;
@@ -30,7 +31,7 @@ export async function resultsChequeBills(batchId, row, eligible) {
     if (page >= res.totalPages) break;
   }
   const group = found.filter(eligible);
-  return group.some((r) => r.dprNo === row.dprNo) ? group : [row, ...group];
+  return group.some((r) => grnKeyOf(r) === grnKeyOf(row)) ? group : [row, ...group];
 }
 
 /**
@@ -55,7 +56,8 @@ export async function csdChequeHandovers(row, eligible, list = api.listCsd) {
 
 /**
  * `rows` widened to every bill their cheques pay, via `groupOf`, with no bill
- * twice. `keyOf` names a bill (dprNo for results rows, id for handovers).
+ * twice. `keyOf` names a bill (grnKeyOf -- GRN number and Location -- for
+ * results rows, id for handovers).
  */
 export async function expandCheques(rows, groupOf, keyOf) {
   const groups = await Promise.all(rows.map(groupOf));

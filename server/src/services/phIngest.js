@@ -213,6 +213,52 @@ async function clearanceOverridesFor(client, keys) {
 }
 
 /**
+ * Cheque details typed over on the GRNs this upload replaces, put back on the
+ * rows that replace them -- carryChequeEditsFor in services/ingest.js for the
+ * pharmacies' rows, keyed by GRN number and division as a row is replaced by.
+ * Written from Ph-Accounts (routes/phAgeing.js) into ph_cheque_edits; the
+ * newest correction per GRN goes onto the row its result pairs with, so this
+ * runs after linkResults. No history row is written.
+ *
+ * While the report still has the GRN as Cheque Prepared, and no longer -- the
+ * hospitals' note says why. Cheque Prepared as the pharmacy card counts it:
+ * one of the three filled, and not a cash bill (a cash purchase with no Cheque
+ * No, CASH_BILL in routes/phResults.js) -- as the report has it, and as the
+ * correction would leave it.
+ */
+async function carryChequeEditsFor(client, batchId, keys) {
+  if (keys.length === 0) return 0;
+  const cash = `${folded('g.purchase_type')} = 'CASH'`;
+  const { rowCount } = await client.query(
+    `UPDATE ph_vendor_ageing a
+        SET cheque_no = e.cheque_no_to,
+            chq_date = e.chq_date_to,
+            payment_doc_no = e.payment_doc_no_to
+       FROM (SELECT DISTINCT ON (grn_number_key, division_key)
+                    grn_number_key, division_key, cheque_no_to, chq_date_to, payment_doc_no_to
+               FROM ph_cheque_edits
+              WHERE grn_number_key = ANY($2)
+              ORDER BY grn_number_key, division_key, edited_at DESC, id DESC) e
+      WHERE a.batch_id = $1
+        AND a.grn_number_key = e.grn_number_key
+        AND a.division_key = e.division_key
+        AND (COALESCE(a.cheque_no, '') <> '' OR a.chq_date IS NOT NULL
+             OR COALESCE(a.payment_doc_no, '') <> '')
+        AND (COALESCE(e.cheque_no_to, '') <> '' OR e.chq_date_to IS NOT NULL
+             OR COALESCE(e.payment_doc_no_to, '') <> '')
+        AND EXISTS (
+              SELECT 1
+                FROM ph_reconciliation_results r
+                JOIN ph_grn_transactions g ON g.id = r.grn_transaction_id
+               WHERE r.matched_ageing_id = a.id
+                 AND NOT (${cash} AND COALESCE(a.cheque_no, '') = '')
+                 AND NOT (${cash} AND COALESCE(e.cheque_no_to, '') = ''))`,
+    [batchId, keys],
+  );
+  return rowCount;
+}
+
+/**
  * A text column folded the way normKey (services/normalize.js) folds a value:
  * capitals, and nothing but letters and digits. In SQL because the one place
  * it is used compares two columns inside a query -- see verdictsFor. Exported
@@ -728,6 +774,9 @@ export async function storePhBatch(
 
   // Then one result for every GRN either report touched.
   const verdicts = await linkResults(client, batchId, ageingKeys);
+  // Then the cheque details Accounts typed over, back onto the rows the
+  // results now point at -- see carryChequeEditsFor.
+  await carryChequeEditsFor(client, batchId, ageingKeys);
   // Of the ones left pending, which have an ageing row that only the
   // configuration is keeping them from.
   const { grnIds: waiting, ...unpaired } = await unpairedFor(

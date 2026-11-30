@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client.js';
 import { useAuth } from '../context/AuthContext.jsx';
+import { HOSPITAL_CHAIN, ageTabSpan, chainFor } from '../services/stages.js';
 import { exportSection } from '../services/exporter.js';
 import { nextAgeSort, todayIso } from '../services/ageing.js';
 import { singlePress } from '../services/press.js';
@@ -18,14 +19,20 @@ import {
   CHEQUE_NOT_PREPARED_ROW,
   CHEQUE_NOT_PREPARED_TAB,
   CHEQUE_NOT_PREPARED_VIEW,
+  CHEQUE_PREPARED_ROW,
+  CHEQUE_PREPARED_TAB,
+  CHEQUE_PREPARED_VIEW,
+  CLEARANCE_CARDS,
   CSD_CARDS,
   NOT_REQUIRED_PAIR,
   SUPPLY_TYPE_CARDS,
   TURNAROUND,
   TURNAROUND_TAB,
   VALID,
+  accountsSectionTab,
   bulkCategory as bulkCategoryOf,
   cardShown,
+  headCardFigures,
   isAccountsFromDay,
   isAccountsSection,
   supplyCardFigure,
@@ -36,6 +43,7 @@ import {
   bulkReceiveEligible,
   csdCardFigures,
   csdCardShown,
+  grnKeyOf,
   progressCardFigures,
   actionFilterOptions,
   progressFilterOptions,
@@ -46,12 +54,14 @@ import {
 import ResultsTable, { formatAmount, ForwardDetailsDialog } from '../components/ResultsTable.jsx';
 import TurnaroundView from '../components/TurnaroundView.jsx';
 import PairCard from '../components/PairCard.jsx';
+import ClearanceCard from '../components/ClearanceCard.jsx';
 import LocationFilter from '../components/LocationFilter.jsx';
 import MsmeFilter from '../components/MsmeFilter.jsx';
 import PageSizeSelect, { usePageSize } from '../components/PageSize.jsx';
 import { IconArrowRight, IconX } from '../components/icons.jsx';
 import BackButton, { useSectionTrail } from '../components/BackButton.jsx';
 import ViewModeRadios from '../components/ViewModeRadios.jsx';
+import ExportMenu, { keyedSheets, pickedItems } from '../components/ExportMenu.jsx';
 import Loading from '../components/Loading.jsx';
 import { expandCheques, resultsChequeBills } from '../services/chequeGroups.js';
 
@@ -83,10 +93,11 @@ const SEARCH_DELAY_MS = 300;
  * long it took to get there and onward.
  *
  * Both entries are the shared ones, so the view dropdown, the stat cards and
- * the export sheet names match the results screen exactly. The Cheque Not
- * Prepared section sits between them: its card on the Accounts row opens it.
+ * the export sheet names match the results screen exactly. The Cheque Prepared
+ * and Cheque Not Prepared sections sit between them: their cards on the
+ * Accounts row open them.
  */
-const TABS = [ACCOUNTS_TAB, CHEQUE_NOT_PREPARED_TAB, TURNAROUND_TAB];
+const TABS = [ACCOUNTS_TAB, CHEQUE_PREPARED_TAB, CHEQUE_NOT_PREPARED_TAB, TURNAROUND_TAB];
 
 /**
  * Which cards each view shows.
@@ -110,6 +121,8 @@ const CARDS_FOR = {
   // Imported, because the results screen shows this same row and the two must
   // not drift into different orders. See ACCOUNTS_ROW_GROUPS.
   [VALID]: ACCOUNTS_ROW,
+  // Its own count, then Cheque Cleared, Uncleared and Stale.
+  [CHEQUE_PREPARED_VIEW]: CHEQUE_PREPARED_ROW,
   // Its own count, then the Supply Type cards that divide it.
   [CHEQUE_NOT_PREPARED_VIEW]: CHEQUE_NOT_PREPARED_ROW,
   [TURNAROUND]: [],
@@ -124,15 +137,17 @@ const CARDS_FOR = {
  * ways: the cheque and CSD cards each narrow the rows below to themselves,
  * reading their counts from different halves of the summary, while the count at
  * the head of the row is the "all of them" that clears whichever of them is
- * set. One card navigates: Cheque Not Prepared opens its own section (`opens`),
- * whose Supply Type cards narrow it in turn.
+ * set. Two cards navigate: Cheque Prepared and Cheque Not Prepared each open a
+ * section of their own (`opens`), whose cards narrow it in turn -- Cheque
+ * Cleared, Uncleared and Stale; Stents and Regular.
  */
 const CARD_BY_ID = Object.fromEntries([
   // The count at the head of each row. `kind: 'bucket'` as on the results
   // screen, where the same tag marks a card that reports a whole view rather
-  // than a slice of one -- Accounts, and the Cheque Not Prepared section; the
-  // ageing view shows no cards at all.
+  // than a slice of one -- Accounts, and its two sections; the ageing view
+  // shows no cards at all.
   [ACCOUNTS_TAB.status, { kind: 'bucket', ...ACCOUNTS_TAB }],
+  [CHEQUE_PREPARED_TAB.status, { kind: 'bucket', ...CHEQUE_PREPARED_TAB }],
   [CHEQUE_NOT_PREPARED_TAB.status, { kind: 'bucket', ...CHEQUE_NOT_PREPARED_TAB }],
   ...CSD_CARDS.map((card) => [card.stage, { kind: 'csd', ...card }]),
   ...CHEQUE_CARDS.map((card) => [card.progress, { kind: 'progress', ...card }]),
@@ -141,6 +156,7 @@ const CARD_BY_ID = Object.fromEntries([
   [ACCOUNTS_QUEUE_CARD.progress, { kind: 'progress', ...ACCOUNTS_QUEUE_CARD }],
   [ACCOUNTS_RECEIVED_CARD.progress, { kind: 'progress', ...ACCOUNTS_RECEIVED_CARD }],
   ...SUPPLY_TYPE_CARDS.map((card) => [card.id, { kind: 'supplyType', ...card }]),
+  ...CLEARANCE_CARDS.map((card) => [card.id, { kind: 'clearance', ...card }]),
 ]);
 
 /**
@@ -163,6 +179,10 @@ export default function AccountsDepartment() {
   // apart from "still loading".
   const [batches, setBatches] = useState([]);
   const [summary, setSummary] = useState(null);
+  // Bumped after a cheque detail is typed over in the table, so the cards --
+  // Cheque Prepared / Not Prepared, Ageing -- are counted again: the summary is
+  // otherwise only asked for again when a filter changes.
+  const [summaryVersion, setSummaryVersion] = useState(0);
   // Accounts, always, this screen being about the GRNs that got there. The
   // ageing view is a step away on the same dropdown.
   const [status, setStatus] = useState(VALID);
@@ -182,10 +202,24 @@ export default function AccountsDepartment() {
   // The Cheque Not Prepared section, opened from its card on the Accounts row.
   // Always by GRN: its bills have no cheque, so a row per cheque would be empty.
   const inChequeNotPrepared = status === CHEQUE_NOT_PREPARED_VIEW;
+  // The Cheque Prepared section, opened from its own card beside it -- by GRN
+  // or by cheque, as Accounts is.
+  const inChequePrepared = status === CHEQUE_PREPARED_VIEW;
   const byCheque = !inChequeNotPrepared && accountsView === ACCOUNTS_CHEQUE_VIEW;
   // Which Supply Type that section is narrowed to by its cards -- STENTS,
   // REGULAR, NONE -- or '' for all of it. Cleared on the way out.
   const [supplyType, setSupplyType] = useState('');
+  // Which of the Cheque Prepared section's cards it is narrowed to --
+  // CLEARED, UNCLEARED, STALE (see CLEARANCE_CARDS) -- or '' for all of it.
+  // Cleared on the way out, as the Supply Type is.
+  const [clearance, setClearance] = useState('');
+  // Those cards' figures, `{ CLEARED, UNCLEARED, STALE }` each `{ count,
+  // cheques, amount }` -- asked for apart from the summary, since Stale and
+  // Uncleared count to the "Ageing as of" date. Null until the first answer.
+  const [clearanceFigures, setClearanceFigures] = useState(null);
+  // Bumped after an action on the rows, which can move a GRN into Uncleared
+  // (sending it on to the bank), so those figures are counted again.
+  const [clearanceVersion, setClearanceVersion] = useState(0);
   // Which rows request is the latest -- see loadRows.
   const rowsRequest = useRef(0);
   // The day a bill with no cheque yet counts its Ageing to -- the "Ageing as
@@ -201,13 +235,21 @@ export default function AccountsDepartment() {
   const ageSortKey = activeAgeSort?.key ?? '';
   const ageSortDir = activeAgeSort?.dir ?? '';
   const ageSortAsOf = activeAgeSort ? ageingAsOf : '';
-  // One branch, by the name the configuration screen gives it, or '' for every
-  // branch in scope. It narrows the whole page together -- rows, cards, option
-  // counts and the export -- because it is a scope rather than a question
-  // about a row, and it survives moving between the two views.
-  const [location, setLocation] = useState('');
-  // 'MSME', 'NON_MSME', or '' for every vendor -- the MSME dropdown, a scope
-  // like Location. See MsmeFilter.jsx.
+  // The date sent with the rows, only where the answer hangs on it: the sort's,
+  // and what the Cheque Prepared section's Stale or Uncleared card, pressed,
+  // counts to. Nowhere else does the server read it -- the Ageing column and
+  // the Status pills are worked out here -- so moving the "Ageing as of" date
+  // elsewhere neither asks again nor lets go of a Select multiple selection.
+  const datedClearance = inChequePrepared && (clearance === 'STALE' || clearance === 'UNCLEARED');
+  const rowsAsOf = ageSortAsOf || (datedClearance ? ageingAsOf : '');
+  // The branches ticked in the Location picker, by the names the configuration
+  // screen gives them, or [] for every branch in scope. It narrows the whole
+  // page together -- rows, cards, option counts and the export -- because it
+  // is a scope rather than a question about a row, and it survives moving
+  // between the two views.
+  const [location, setLocation] = useState([]);
+  // 'ELIGIBLE', 'NOT_ELIGIBLE', 'NON_MSME', or '' for every vendor -- the MSME
+  // dropdown, a scope like Location. See MsmeFilter.jsx.
   const [msme, setMsme] = useState('');
   // Which stretches of the process the ageing view measures -- `{ from, to }`
   // pairs of checkpoints, empty for every stage. It lives here rather than in
@@ -215,6 +257,10 @@ export default function AccountsDepartment() {
   // eleven stage columns after the screen had been narrowed to two would be a
   // different report from the one it was taken off.
   const [spans, setSpans] = useState([]);
+  // The ageing view's day-range tab pressed -- an AGE_BUCKETS key
+  // (services/stages.js) -- or '' for every row; see TurnaroundView and the
+  // same state on the results screen.
+  const [ageBucket, setAgeBucket] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = usePageSize();
   const [data, setData] = useState(null);
@@ -286,7 +332,10 @@ export default function AccountsDepartment() {
   // dropdowns. `csdOn.hospital` is not read here: it is listed so the summary
   // is asked for again once the session learns the CSD steps switch has been
   // thrown, since which stage cards stand and what the Accounts Queue counts
-  // both follow it.
+  // both follow it. `summaryVersion` is not read either: it is bumped once a
+  // cheque detail has been typed over in the table, which can move a GRN
+  // between Cheque Prepared and Not Prepared and changes its Ageing, so the
+  // cards are counted again.
   //
   // Only the latest request may answer. A switch thrown while an earlier
   // summary was still on its way would otherwise let that one land last, and
@@ -304,7 +353,36 @@ export default function AccountsDepartment() {
     return () => {
       superseded = true;
     };
-  }, [batchId, q, location, msme, csdOn.hospital]);
+  }, [batchId, q, location, msme, csdOn.hospital, summaryVersion]);
+
+  // The Cheque Prepared section's cards -- Cheque Cleared, Uncleared, Stale --
+  // only while it shows: counted to the "Ageing as of" date, which nothing in
+  // the summary is, so moving the date asks for these again and not for the
+  // whole summary. `summaryVersion` and `clearanceVersion` are not read: they
+  // are bumped once a cheque detail is typed over, or a GRN is acted on, either
+  // of which can move a GRN between the cards. Only the latest request may
+  // answer, as with the summary.
+  useEffect(() => {
+    // Out of the section, the figures are let go of: opened again -- perhaps
+    // for another branch or date -- the cards read "…" until their own answer
+    // lands, rather than the last visit's numbers.
+    if (!inChequePrepared) {
+      setClearanceFigures(null);
+      return undefined;
+    }
+    let superseded = false;
+    api
+      .chequeClearance(batchId, { q, location, msme, asOf: ageingAsOf })
+      .then(({ clearance: figures }) => {
+        if (!superseded) setClearanceFigures(figures);
+      })
+      .catch((err) => {
+        if (!superseded) setError(err.message);
+      });
+    return () => {
+      superseded = true;
+    };
+  }, [inChequePrepared, batchId, q, location, msme, ageingAsOf, summaryVersion, clearanceVersion]);
 
   // What each answer says of that switch, held against the session's own view
   // of it -- see noteCsdSteps in context/AuthContext.jsx. The page goes by its
@@ -334,15 +412,19 @@ export default function AccountsDepartment() {
       return;
     }
     setLoading(true);
+    // The two sections are no status of the server's: each is the Accounts
+    // rows its card selects -- see CHEQUE_PREPARED_TAB and
+    // CHEQUE_NOT_PREPARED_TAB.
+    const section = accountsSectionTab(status);
     api
       .results(batchId, {
-        // The Cheque Not Prepared section is no status of the server's: it is
-        // the Accounts rows its card selects -- see CHEQUE_NOT_PREPARED_TAB.
-        status: inChequeNotPrepared ? CHEQUE_NOT_PREPARED_TAB.rowStatus : status,
+        status: section ? section.rowStatus : status,
         page,
         pageSize,
         q,
-        progress: inChequeNotPrepared ? CHEQUE_NOT_PREPARED_TAB.progress : progress,
+        progress: section ? section.progress : progress,
+        // Cheque Cleared, Uncleared or Stale, inside the Cheque Prepared section.
+        clearance: inChequePrepared ? clearance : undefined,
         action,
         // The counts beside the Action dropdown's options -- see selectAction.
         actionCounts: true,
@@ -352,7 +434,7 @@ export default function AccountsDepartment() {
         view: byCheque ? ACCOUNTS_CHEQUE_VIEW : undefined,
         sort: ageSortKey,
         sortDir: ageSortDir,
-        asOf: ageSortAsOf,
+        asOf: rowsAsOf,
       })
       .then((result) => {
         if (latest()) setData(result);
@@ -367,10 +449,12 @@ export default function AccountsDepartment() {
     batchId,
     status,
     inChequeNotPrepared,
+    inChequePrepared,
     page,
     pageSize,
     q,
     progress,
+    clearance,
     action,
     location,
     msme,
@@ -378,7 +462,7 @@ export default function AccountsDepartment() {
     byCheque,
     ageSortKey,
     ageSortDir,
-    ageSortAsOf,
+    rowsAsOf,
     // Not sent with the request: the rows are answered under the hospitals'
     // CSD steps switch, so when the session learns it was thrown they are read
     // again, as the summary is -- and the table follows the switch at once
@@ -401,6 +485,7 @@ export default function AccountsDepartment() {
     pageSize,
     q,
     progress,
+    clearance,
     action,
     location,
     msme,
@@ -408,8 +493,18 @@ export default function AccountsDepartment() {
     accountsView,
     ageSortKey,
     ageSortDir,
-    ageSortAsOf,
+    rowsAsOf,
   ]);
+
+  /**
+   * The rows read again after an action on them -- a send, a receive, a
+   * forward -- and, on the Cheque Prepared section, its cards counted again:
+   * a GRN sent on to the bank becomes Uncleared.
+   */
+  function reloadAfterAction() {
+    loadRows();
+    if (inChequePrepared) setClearanceVersion((v) => v + 1);
+  }
 
   /*
    * The three things "Select multiple" can batch, mirroring the row's own
@@ -441,15 +536,16 @@ export default function AccountsDepartment() {
   function toggleSelectRow(row) {
     setSelected((prev) => {
       const next = new Set(prev);
-      if (next.has(row.dprNo)) {
-        next.delete(row.dprNo);
+      const key = grnKeyOf(row);
+      if (next.has(key)) {
+        next.delete(key);
         return next;
       }
-      next.add(row.dprNo);
+      next.add(key);
       const category = bulkCategory(row);
       if (row.chequeNo && category) {
         for (const r of data?.rows || []) {
-          if (r.chequeNo === row.chequeNo && bulkCategory(r) === category) next.add(r.dprNo);
+          if (r.chequeNo === row.chequeNo && bulkCategory(r) === category) next.add(grnKeyOf(r));
         }
       }
       return next;
@@ -461,7 +557,9 @@ export default function AccountsDepartment() {
     setSelected(new Set());
   }
 
-  const selectedRows = (data?.rows || []).filter((row) => selected.has(row.dprNo));
+  // `selected` holds grnKeyOf keys -- a GRN's number and Location -- so two
+  // branches' GRNs of one number are ticked one at a time.
+  const selectedRows = (data?.rows || []).filter((row) => selected.has(grnKeyOf(row)));
 
   /** What the bulk buttons call the selection: GRNs, or cheques on Cheque view. */
   const selectedLabel = byCheque
@@ -480,7 +578,7 @@ export default function AccountsDepartment() {
     return expandCheques(
       selectedRows,
       (row) => resultsChequeBills(batchId, row, eligible),
-      (row) => row.dprNo,
+      grnKeyOf,
     );
   }
   const allSelectedCsd = selectedRows.length > 0 && selectedRows.every(canBulkCsd);
@@ -501,7 +599,7 @@ export default function AccountsDepartment() {
       const targets = await bulkTargets(canBulkCsd);
       await Promise.all(targets.map((row) => api.sendToCsd({ ...row, batchId: null })));
       exitMultiMode();
-      loadRows();
+      reloadAfterAction();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -521,7 +619,7 @@ export default function AccountsDepartment() {
       const targets = await bulkTargets(canBulkReceive);
       await Promise.all(targets.map((row) => api.receiveAccountsReturn(row.csdDispatchId)));
       exitMultiMode();
-      loadRows();
+      reloadAfterAction();
     } catch (err) {
       setError(err.message);
       // Drawn with the CSD steps off, a refusal may mean they have been
@@ -542,7 +640,7 @@ export default function AccountsDepartment() {
       const targets = await bulkTargets(canBulkForward);
       await Promise.all(targets.map((row) => api.forwardAccountsReturn(row.csdDispatchId, { to })));
       exitMultiMode();
-      loadRows();
+      reloadAfterAction();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -576,7 +674,7 @@ export default function AccountsDepartment() {
       );
       setBulkForwardTo(null);
       exitMultiMode();
-      loadRows();
+      reloadAfterAction();
     } catch (err) {
       setBulkForwardError(err.message);
     } finally {
@@ -586,10 +684,10 @@ export default function AccountsDepartment() {
 
   /** Show one of the views. */
   function selectStatus(next) {
-    // The Cheque Not Prepared section is a narrowing of Accounts: entering or
-    // leaving it would otherwise draw the other one's rows under this one's
-    // cards until the reload lands.
-    if (next !== status && (next === CHEQUE_NOT_PREPARED_VIEW || status === CHEQUE_NOT_PREPARED_VIEW)) {
+    // The two sections are narrowings of Accounts: entering or leaving one
+    // would otherwise draw the other view's rows under this one's cards until
+    // the reload lands.
+    if (next !== status && (accountsSectionTab(next) || accountsSectionTab(status))) {
       setData(null);
     }
     setStatus(next);
@@ -603,8 +701,10 @@ export default function AccountsDepartment() {
       setProgress('');
       setAction('');
     }
-    // The Supply Type cards belong to the Cheque Not Prepared section.
+    // The Supply Type cards belong to the Cheque Not Prepared section, and
+    // Cheque Cleared, Uncleared and Stale to the Cheque Prepared one.
     if (next !== CHEQUE_NOT_PREPARED_VIEW) setSupplyType('');
+    if (next !== CHEQUE_PREPARED_VIEW) setClearance('');
     // A view opens in its usual order, as it opens unnarrowed.
     if (next !== status) setAgeSort(null);
   }
@@ -624,17 +724,28 @@ export default function AccountsDepartment() {
    * could not sort to -- a mistyped five-digit year -- is not kept (see
    * isAccountsFromDay): a sorted Ageing column sends this date. And while it
    * is sorted, moving the date reorders the rows, so the first page of the
-   * new order shows, as it does when the sort itself changes.
+   * new order shows, as it does when the sort itself changes. So it does while
+   * the Stale or Uncleared card is pressed: they are counted to this date, so
+   * moving it changes which rows they list.
    */
   function selectAgeingAsOf(next) {
     if (next && !isAccountsFromDay(next)) return;
     setAgeingAsOf(next || todayIso());
-    if (activeAgeSort) setPage(1);
+    if (activeAgeSort || datedClearance) setPage(1);
   }
 
   /** Narrow the Cheque Not Prepared section to one Supply Type, or '' for all of it. */
   function selectSupplyType(next) {
     setSupplyType(next);
+    setPage(1);
+  }
+
+  /**
+   * Narrow the Cheque Prepared section to Cheque Cleared, Uncleared or Stale
+   * -- a CLEARANCE_CARDS value -- or '' for all of it.
+   */
+  function selectClearance(next) {
+    setClearance(next);
     setPage(1);
   }
 
@@ -670,20 +781,23 @@ export default function AccountsDepartment() {
    * question with a table that ignored it.
    */
   function selectProgress(next) {
-    // Cheque not prepared has a section of its own, which its card opens -- so
-    // choosing it here opens that too, rather than narrowing Accounts in place
-    // with no card on the row to show for it.
-    if (next === CHEQUE_NOT_PREPARED_TAB.progress) {
-      selectStatus(CHEQUE_NOT_PREPARED_VIEW);
+    // Cheque prepared and Cheque not prepared each have a section of their
+    // own, which their cards open -- so choosing one here opens that too,
+    // rather than narrowing Accounts in place with no card on the row to show
+    // for it.
+    const section = [CHEQUE_PREPARED_TAB, CHEQUE_NOT_PREPARED_TAB].find((tab) => tab.progress === next);
+    if (section) {
+      selectStatus(section.status);
       return;
     }
     setProgress(next);
     setPage(1);
     if (next && status !== VALID) {
       setStatus(VALID);
-      // Not through selectStatus, so its clearing is repeated here for the one
-      // narrowing that belongs to another Accounts view.
+      // Not through selectStatus, so its clearing is repeated here for the
+      // narrowings that belong to the other Accounts views.
       setSupplyType('');
+      setClearance('');
     }
   }
 
@@ -743,8 +857,10 @@ export default function AccountsDepartment() {
     rejected: summary?.csd?.REJECTED?.count ?? 0,
   });
 
-  // The cards this view shows, in the order CARDS_FOR names them -- the "Not
-  // in Vendor Master" card only while there are such GRNs (SUPPLY_TYPE_CARDS).
+  // The cards this view shows, in the order CARDS_FOR names them -- on the
+  // Cheque Prepared section its own count, then Cheque Cleared, Uncleared and
+  // Stale -- the "Not in Vendor Master" card only while there are such GRNs
+  // (SUPPLY_TYPE_CARDS).
   // And the CSD stage cards by the CSD steps switch the summary was answered
   // under: all four with the steps on; off, only CSD Rejected while it has
   // GRNs, and whichever one the table is narrowed to. See csdCardShown.
@@ -754,7 +870,7 @@ export default function AccountsDepartment() {
     .filter((card) => cardShown(card, summary, supplyType))
     .filter((card) => csdCardShown(card, summary, progress, cardsStepsOn));
   // The row as drawn: on Accounts each group's title ahead of its cards --
-  // Accounts, then CSD. The Cheque Not Prepared row as it is. Drawing only:
+  // Accounts, then CSD. The two sections' rows as they are. Drawing only:
   // the export reads `cards`. See titledCards.
   const cardRow = titledCards(cards, status === VALID ? ACCOUNTS_ROW_GROUPS : null);
 
@@ -764,38 +880,62 @@ export default function AccountsDepartment() {
   /**
    * What Export Excel will hand back: this view's own sheet, then a sheet per
    * card below it -- the CSD stages shown and the cheque pair on Accounts, and
-   * on the ageing view its one sheet alone, that row having no cards of its
-   * own here. Read off the rendered cards, so the file and the row agree; the
-   * button's tooltip reads the length, to stop promising a sheet per card
-   * where there is only the one.
+   * on the ageing view a sheet per day-range tab while exactly one span is
+   * picked, or its one sheet alone, that row having no cards of its own here.
+   * Read off the rendered cards, so the file and the row agree; the button's
+   * tooltip reads the length, to stop promising a sheet per card where there
+   * is only the one.
    */
-  const exportSheets = sectionSheets(section, cards);
+  const exportSheets = sectionSheets(section, cards, {
+    // On the ageing view, a sheet per day-range tab while the tabs show.
+    ageSpan: status === TURNAROUND ? ageTabSpan(chainFor(HOSPITAL_CHAIN, csdOn.hospital), spans) : null,
+    // The date the Cheque Prepared section's Stale and Uncleared sheets count
+    // to, which their titles say.
+    ageingAsOf,
+  });
 
   /**
-   * The view showing as one workbook: its own sheet, then a sheet per card on
-   * the row below -- the CSD stages shown and the cheque pair on Accounts,
-   * nothing beside it on the ageing view. Same shape as the results screen's
-   * export, off the same shared card declarations (see sectionSheets in
-   * services/resultsViews.js), so the Accounts sheets read identically on
-   * either screen.
+   * Those sheets as Export Excel's list (components/ExportMenu.jsx): the view
+   * itself first, ticked when the list opens, then a sheet per card.
+   */
+  const exportOptions = keyedSheets(
+    exportSheets,
+    (sheet) => sheet.sheetName,
+    (sheet) => (sheet === exportSheets[0] ? 'The whole view' : undefined),
+  );
+
+  /**
+   * The sheets ticked in Export Excel's list, as one workbook: of the view's
+   * own sheet and a sheet per card on the row below -- the CSD stages shown
+   * and the cheque pair on Accounts, nothing beside it on the ageing view.
+   * Same shape as the results screen's export, off the same shared card
+   * declarations (see sectionSheets in services/resultsViews.js), so the
+   * Accounts sheets read identically on either screen.
    *
    * Still this screen's views and not the results screen's five: a file taken
    * off here should be what is on here, so nobody has to work out which
-   * sheets were theirs.
+   * sheets were theirs. A workbook of one sheet is named for that sheet.
    */
-  async function handleExport() {
+  async function handleExport(keys) {
+    const chosen = pickedItems(exportOptions, keys);
+    if (chosen.length === 0) return;
     setExporting(true);
     setError('');
     try {
       // The Accounts sheets follow the GRNs / Cheques switch -- see
-      // exportSection. The Cheque Not Prepared section's are always by GRN.
-      await exportSection(batchId, exportSheets, {
+      // exportSection -- bar the bills with no cheque (sheetByCheque there);
+      // so do the Cheque Prepared section's. The Cheque Not Prepared
+      // section's are always by GRN. Its Stale and Uncleared sheets count to
+      // the "Ageing as of" date, as its cards do.
+      await exportSection(batchId, chosen, {
         q,
         location,
         msme,
         spans,
-        accountsView: status === VALID ? accountsView : inChequeNotPrepared ? ACCOUNTS_GRN_VIEW : undefined,
+        accountsView:
+          status === VALID || inChequePrepared ? accountsView : inChequeNotPrepared ? ACCOUNTS_GRN_VIEW : undefined,
         ageingAsOf,
+        fileTitle: chosen.length === 1 ? chosen[0].title : exportSheets[0]?.title,
       });
     } catch (err) {
       setError(err.message);
@@ -850,27 +990,36 @@ export default function AccountsDepartment() {
           </label>
 
           {/* GRN view or Cheque view of the Accounts table -- see accountsView.
-              Not on the ageing view, which has its own columns. */}
-          {status === VALID && <ViewModeRadios value={accountsView} onChange={selectAccountsView} />}
+              On the Cheque Prepared section too, whose bills all have a cheque
+              to fold under. Not on the ageing view, which has its own columns,
+              nor on Cheque Not Prepared, which has no cheques. */}
+          {(status === VALID || inChequePrepared) && (
+            <ViewModeRadios value={accountsView} onChange={selectAccountsView} />
+          )}
 
           <LocationFilter value={location} onChange={selectLocation} />
-          {/* The view showing, as one workbook -- see handleExport. Beside
-              the View dropdown because that is what it follows. The toolbar's
-              filters still do not narrow it: each sheet carries its own
-              card's narrowing instead. */}
-          <button
-            className="ghost"
-            type="button"
-            onClick={handleExport}
-            disabled={exporting}
+          {/* The view showing, as a list of its sheets to tick and a workbook
+              of the ticked ones -- see handleExport. Beside the View dropdown
+              because that is what it follows. The toolbar's filters still do
+              not narrow it: each sheet carries its own card's narrowing
+              instead. */}
+          <ExportMenu
+            sheets={exportOptions}
+            // What is on screen: the day-range tab pressed, on the ageing view;
+            // otherwise the view itself.
+            defaultKeys={[
+              (ageBucket && exportOptions.find((option) => option.item.ageBucket === ageBucket)) || exportOptions[0],
+            ]
+              .filter(Boolean)
+              .map((option) => option.key)}
+            onExport={handleExport}
+            busy={exporting}
             title={
-              exportSheets.length > 1
-                ? `Download ${section.label} as Excel — a sheet per card below`
+              exportOptions.length > 1
+                ? `Choose which of ${section.label}'s sheets to download as Excel — the view, and a sheet per card below`
                 : `Download ${section.label} as Excel`
             }
-          >
-            {exporting ? 'Preparing…' : 'Export Excel'}
-          </button>
+          />
         </div>
       </div>
 
@@ -894,17 +1043,22 @@ export default function AccountsDepartment() {
             }
             if (card.kind === 'bucket') {
               /* The count at the head of the row, and the "All" of it: every
-                 GRN in accounts on Accounts, every GRN with no cheque prepared
-                 on the Cheque Not Prepared section.
+                 GRN in accounts on Accounts, every GRN with a cheque prepared
+                 on the Cheque Prepared section, every GRN with no cheque
+                 prepared on the Cheque Not Prepared section.
 
                  Every other card on the row narrows it -- `progress` on
-                 Accounts, `supplyType` on Cheque Not Prepared -- and the Action
-                 dropdown narrows on top, so pressing this one clears both and
-                 the table goes back to every row of the view. The ring follows
-                 that rather than saying which view is showing. The cards beside
-                 it stay on when pressed again, so this is the one way back to
-                 every row -- a head card that ignored a press would leave no way
-                 back at all; same reasoning as the results screen's rowHead. */
+                 Accounts, `clearance` on Cheque Prepared, `supplyType` on
+                 Cheque Not Prepared -- and the Action dropdown narrows on top,
+                 so pressing this one clears both and the table goes back to
+                 every row of the view. The ring follows that rather than
+                 saying which view is showing. The cards beside it stay on when
+                 pressed again, so this is the one way back to every row -- a
+                 head card that ignored a press would leave no way back at all;
+                 same reasoning as the results screen's rowHead.
+
+                 Cheque Prepared's leads with its cheque count on Cheque view,
+                 as its card on the Accounts row does -- see headCardFigures. */
               const head = inChequeNotPrepared
                 ? {
                     on: Boolean(supplyType || action),
@@ -914,15 +1068,24 @@ export default function AccountsDepartment() {
                       setAction('');
                     },
                   }
-                : {
-                    on: Boolean(progress || action),
-                    noun: 'GRN in accounts',
-                    clear: () => {
-                      selectProgress('');
-                      setAction('');
-                    },
-                  };
-              const figure = tabFigure(card, summary) ?? { count: 0, amount: 0 };
+                : inChequePrepared
+                  ? {
+                      on: Boolean(clearance || action),
+                      noun: 'GRN with a cheque prepared',
+                      clear: () => {
+                        selectClearance('');
+                        setAction('');
+                      },
+                    }
+                  : {
+                      on: Boolean(progress || action),
+                      noun: 'GRN in accounts',
+                      clear: () => {
+                        selectProgress('');
+                        setAction('');
+                      },
+                    };
+              const figure = headCardFigures(card, summary, byCheque);
               return (
                 <button
                   key={card.status}
@@ -931,25 +1094,26 @@ export default function AccountsDepartment() {
                   onClick={head.clear}
                   aria-pressed={!head.on}
                   title={tabTitle(
-                    card.hint,
+                    figure.hint,
                     head.on
                       ? `Show every ${head.noun} again`
                       : `Showing every ${head.noun} — press a card beside this to narrow it`,
                   )}
                 >
                   <div className="stat__label">{card.label}</div>
-                  <div className="stat__value">{(figure.count ?? 0).toLocaleString('en-IN')}</div>
-                  <div className="stat__amount">₹ {formatAmount(figure.amount ?? 0)}</div>
-                  <div className="stat__hint">{card.hint}</div>
+                  <div className="stat__value">{figure.value.toLocaleString('en-IN')}</div>
+                  <div className="stat__amount">₹ {formatAmount(figure.amount)}</div>
+                  <div className="stat__hint">{figure.hint}</div>
                 </button>
               );
             }
             return card.kind === 'progress' && card.opens ? (
-              /* Cheque Not Prepared: opens its own section, split by the
-                 vendor's Supply Type, rather than narrowing this table -- the
-                 same kind of card as the results screen's (see .stat--go), so no
-                 aria-pressed. Its count and its sheet in the Accounts workbook
-                 are still the progress key's. */
+              /* Cheque Prepared and Cheque Not Prepared: each opens its own
+                 section -- split by where the cheque stands with the bank, or
+                 by the vendor's Supply Type -- rather than narrowing this
+                 table. The same kind of card as the results screen's (see
+                 .stat--go), so no aria-pressed. Its count and its sheet in the
+                 Accounts workbook are still the progress key's. */
               <button
                 key={card.progress}
                 type="button"
@@ -957,7 +1121,7 @@ export default function AccountsDepartment() {
                 onClick={singlePress(() => selectStatus(card.opens))}
                 title={tabTitle(
                   progressCardFigures(card, summary, byCheque).hint,
-                  `Open the ${card.label} section — split by Stents and Regular`,
+                  `Open the ${card.label} section — split by ${card.splitBy}`,
                 )}
               >
                 <IconArrowRight size={15} className="stat__go" />
@@ -997,6 +1161,21 @@ export default function AccountsDepartment() {
                 <div className="stat__amount">₹ {formatAmount(supplyCardFigure(card, summary).amount ?? 0)}</div>
                 <div className="stat__hint">{card.hint}</div>
               </button>
+            ) : card.kind === 'clearance' ? (
+              /* Where the Cheque Prepared section's cheques stand with the
+                 bank -- Cheque Cleared, Uncleared, Stale. Pressing one narrows
+                 the table to it; the section's own card at the head of the row
+                 goes back to all of them. Figures off the cheque-clearance
+                 answer, cheques leading on Cheque view as on the Accounts row
+                 -- see clearanceCardFigures -- and "…" until it arrives. */
+              <ClearanceCard
+                key={card.id}
+                card={card}
+                figures={clearanceFigures}
+                byCheque={byCheque}
+                selected={clearance}
+                onSelect={selectClearance}
+              />
             ) : card.kind === 'pair' ? (
               /* Cheque Not Required and Payment Not Required, a half each --
                  each half narrows the table to its own key. See PairCard. */
@@ -1100,8 +1279,10 @@ export default function AccountsDepartment() {
 
               On the Cheque Not Prepared section the Supply Type cards stand in
               its place, as a dropdown: that section IS one status, and choosing
-              another would leave it. */}
-          {inChequeNotPrepared ? (
+              another would leave it. The Cheque Prepared section is one status
+              too, and has no dropdown here at all: Cheque Cleared, Uncleared
+              and Stale are its cards, and only its cards. */}
+          {inChequePrepared ? null : inChequeNotPrepared ? (
             <select
               className="field__input stage-filter"
               value={supplyType}
@@ -1261,7 +1442,13 @@ export default function AccountsDepartment() {
           location={location}
           msme={msme}
           spans={spans}
-          onSpansChange={setSpans}
+          onSpansChange={(next) => {
+            // A different span, or a second, lets go of the tab pressed.
+            setSpans(next);
+            setAgeBucket('');
+          }}
+          ageBucket={ageBucket}
+          onAgeBucketChange={setAgeBucket}
         />
       ) : loading && !data ? (
         <Loading />
@@ -1269,14 +1456,19 @@ export default function AccountsDepartment() {
         data && (
           <>
             {/* The Cheque Not Prepared section is Accounts rows, laid out as the
-                GRN view -- the cheque columns would be empty on every one.
+                GRN view less the three cheque columns (`chequeColumns`), which
+                would be blank on every one of them -- and nothing is typed
+                over there. `chequeEdit` is the Edit cheque details tick box:
+                the pencil on the rows whose cheque is prepared. After a save
+                the rows are read again and the cards counted again
+                (summaryVersion), since the GRN's Ageing may have changed.
                 `csdSteps` is the switch these rows were answered under, which
                 decides whether a GRN still at CSD offers Received. */}
             <ResultsTable
               rows={data.rows}
-              status={inChequeNotPrepared ? VALID : status}
+              status={accountsSectionTab(status) ? VALID : status}
               batchId={batchId}
-              onSent={loadRows}
+              onSent={reloadAfterAction}
               multiMode={multiMode}
               selected={selected}
               onToggleRow={toggleSelectRow}
@@ -1285,6 +1477,14 @@ export default function AccountsDepartment() {
               ageSort={activeAgeSort}
               onAgeSort={selectAgeSort}
               csdSteps={rowsStepsOn}
+              chequeColumns={!inChequeNotPrepared}
+              chequeEdit={can('accounts-cheque-edit')}
+              onChequeEdited={() => {
+                loadRows();
+                setSummaryVersion((v) => v + 1);
+              }}
+              /* The next rows on their way, these still up -- see TableFrame. */
+              loading={loading}
             />
             <div className="pager">
               <span className="pager__info">
@@ -1295,7 +1495,11 @@ export default function AccountsDepartment() {
                       `No rows at ${actionFilters.find((f) => f.value === action)?.label ?? action} here — choose All actions to see the rest`
                     : q
                       ? `Nothing matches "${q}"`
-                      : 'No rows'
+                      : inChequePrepared && clearance
+                        ? // A Cheque Prepared card with nothing in it -- say
+                          // which, and the way back to every cheque.
+                          `No ${CLEARANCE_CARDS.find((c) => c.clearance === clearance)?.label ?? clearance} cheques here — press ${CHEQUE_PREPARED_TAB.label} for every row`
+                        : 'No rows'
                   : `Showing ${(data.page - 1) * data.pageSize + 1}–${Math.min(
                       data.page * data.pageSize,
                       data.total,

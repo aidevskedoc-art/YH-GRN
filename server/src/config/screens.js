@@ -67,6 +67,23 @@ export const SCREENS = [
     group: HOSPITALS,
   },
   {
+    // Not a screen: a permission riding on the Accounts rows. Whoever holds it
+    // can type over Cheque No, Cheque Date and PaymentDocNo on a GRN whose
+    // cheque is prepared -- the Cheque Prepared card's rows -- where those rows
+    // are listed: Accounts Department, and the Accounts view on Results (PATCH
+    // /api/ageing/:id/cheque in routes/results.js, behind both screens). The
+    // values replaced stay shown beneath the new ones.
+    // Its own tick box rather than part of `accounts-department`, so a desk
+    // can read the rows without being able to change them -- and an
+    // administrator holds it as every key, through screensFor. `companion`
+    // marks it as opening no screen of its own: see isCompanion.
+    key: 'accounts-cheque-edit',
+    label: 'Edit cheque details',
+    hint: 'Type over Cheque No, Cheque Date and PaymentDocNo on GRNs whose cheque is prepared (Accounts on Accounts Department and on Results); the earlier values stay shown beneath. Opens no screen of its own — nothing without one of those two screens.',
+    group: HOSPITALS,
+    companion: true,
+  },
+  {
     // The hospitals' queue on the CS Department screen. That screen shows two
     // queues -- this one and OP Pharmacy's (`ph-csd` below) -- from separate
     // tables behind separate endpoints, and each is its own grant: an account
@@ -121,6 +138,14 @@ export const SCREENS = [
     group: OP_PHARMACY,
   },
   {
+    // `accounts-cheque-edit` for the pharmacies' rows (routes/phAgeing.js).
+    key: 'ph-accounts-cheque-edit',
+    label: 'Ph-Edit cheque details',
+    hint: 'Type over Cheque No, Cheque Date and PaymentDocNo on GRNs whose cheque is prepared (Accounts on Ph-Accounts and on Pharmacy Results); the earlier values stay shown beneath. Opens no screen of its own — nothing without one of those two screens.',
+    group: OP_PHARMACY,
+    companion: true,
+  },
+  {
     key: 'ph-csd',
     label: 'OP Pharmacy CSD',
     hint: 'The OP Pharmacy handover queue and its stages, on the CS Department screen.',
@@ -135,12 +160,12 @@ export const SCREENS = [
   {
     // Every vendor the HIS vendor master -- the correct data -- has ever
     // listed, with its latest details, filled by each HIS vs FOCUS Reco; first
-    // under the Vendor Reco dropdown. Read-only, and its own grant: someone
-    // can be given the master to look vendors up in without the reco, or the
-    // other way round.
+    // under the Vendor Reco dropdown. Its own grant: someone can be given the
+    // master without the reco, or the other way round. Whoever holds it can
+    // also change a vendor's details there (PATCH in routes/vendorMaster.js).
     key: 'vendor-master',
     label: 'Vendor Master',
-    hint: 'Every HIS vendor with its latest details, kept up to date by each HIS vs FOCUS Reco. Read-only.',
+    hint: 'Every HIS vendor with its latest details, kept up to date by each HIS vs FOCUS Reco. Its details can be edited there.',
     group: VENDOR_RECO,
   },
   {
@@ -216,6 +241,19 @@ export function isDepartment(key) {
 
 export function isScreen(key) {
   return SCREEN_SET.has(key);
+}
+
+const COMPANION_SET = new Set(SCREENS.filter((s) => s.companion).map((s) => s.key));
+
+/**
+ * A tick box that opens no screen: a permission riding on another screen's
+ * rows, such as Edit cheque details on Accounts Department's. An account
+ * holding only these has nowhere to go, so the users API refuses such a list
+ * as it refuses an empty one, and the client's firstScreenPath never forwards
+ * to one.
+ */
+export function isCompanion(key) {
+  return COMPANION_SET.has(key);
 }
 
 /**

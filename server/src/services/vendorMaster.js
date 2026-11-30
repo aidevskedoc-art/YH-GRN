@@ -10,6 +10,11 @@
  * run cannot be deleted, so uploading the same file again only updates what
  * changed.
  *
+ * Values typed over the file's on the Vendor Master screen are kept apart from
+ * the file's, in vendor_master.edits, so applying a file never overwrites them
+ * -- see shownDetails below, and dropSettledEdits for when one stops being
+ * kept.
+ *
  * Read by routes/vendorMaster.js. The tables are vendor_master,
  * vendor_master_columns and vendor_master_applies in schema.sql.
  */
@@ -43,27 +48,72 @@ const RECO_COLUMNS = [
 /** A stored or incoming value, with a blank and a missing column read alike. */
 const valueOf = (value) => (value === undefined || value === '' ? null : value);
 
-/** The vendor master's MSME number column, as the reco reads it. */
+/**
+ * A vendor's details as the screen shows them: the HIS file's (`data`), with
+ * the values typed over them on the screen (`edits`) in their place --
+ * `data || edits` in SQL. What msme_no is worked out from.
+ */
+export function shownDetails(data, edits) {
+  return { ...(data ?? {}), ...(edits ?? {}) };
+}
+
+/** The vendor master's MSME columns, as the reco reads them. */
 const MSME_COLUMN = 'MSME_NUMBER';
+const ENTERPRISE_TYPE_COLUMN = 'ENTERPRISE_TYPE';
+const ENTERPRISE_ACTIVITY_COLUMN = 'ENTERPRISE_ACTIVITY';
 
 /**
- * A vendor's MSME number out of its details, or null when it has none --
- * vendor_master.msme_no, which the GRN screens' MSME No and MSME Status read
- * (services/vendorMsme.js).
+ * One of a vendor's details by its column, or '' when it has none.
  *
  * The column is found the way the reco's reader finds it (tightToken in
  * excelParser.js) -- upper-cased, spaces removed -- so "msme_number" in some
  * later export is still the same column, and a column the reco would not read
  * is not read here either.
  * The value is cleaned the way the reco cleans it (cleanValue), so "NA", "-" or
- * "Not Applicable" is no number rather than an MSME registration.
+ * "Not Applicable" is blank.
+ */
+function detailOf(data, column) {
+  if (!data) return '';
+  const name = column in data
+    ? column
+    : Object.keys(data).find((key) => key.toUpperCase().replace(/\s+/g, '') === column);
+  return name ? cleanValue(data[name]) : '';
+}
+
+/**
+ * A vendor's MSME number out of its details, or null when it has none --
+ * vendor_master.msme_no, which the GRN screens' MSME No reads
+ * (services/vendorMsme.js). "NA", "-" or "Not Applicable" is no number rather
+ * than an MSME registration.
  */
 export function msmeNumberOf(data) {
-  if (!data) return null;
-  const name = MSME_COLUMN in data
-    ? MSME_COLUMN
-    : Object.keys(data).find((key) => key.toUpperCase().replace(/\s+/g, '') === MSME_COLUMN);
-  return (name && cleanValue(data[name])) || null;
+  return detailOf(data, MSME_COLUMN) || null;
+}
+
+/**
+ * MSME Status by ENTERPRISE_TYPE, then ENTERPRISE_ACTIVITY, as Accounts set it
+ * out (their "MSME - category" table): a micro or small enterprise in
+ * manufacturing or services is eligible; a medium one, and a trader of any
+ * size, is not.
+ */
+const MSME_STATUS_BY_CATEGORY = {
+  MICRO: { MANUFACTURING: 'ELIGIBLE', SERVICES: 'ELIGIBLE', TRADING: 'NOT_ELIGIBLE' },
+  SMALL: { MANUFACTURING: 'ELIGIBLE', SERVICES: 'ELIGIBLE', TRADING: 'NOT_ELIGIBLE' },
+  MEDIUM: { MANUFACTURING: 'NOT_ELIGIBLE', SERVICES: 'NOT_ELIGIBLE', TRADING: 'NOT_ELIGIBLE' },
+};
+
+/**
+ * A vendor's MSME Status out of its details -- vendor_master.msme_status, which
+ * the GRN screens' MSME Status and MSME dropdown read (services/vendorMsme.js):
+ * ELIGIBLE or NOT_ELIGIBLE for a pair the table above has, matched whole (case
+ * and spacing aside), and NON_MSME for anything else -- either column blank or
+ * missing from the file, or a pair the table does not have. The MSME number
+ * plays no part.
+ */
+export function msmeStatusOf(data) {
+  const type = detailOf(data, ENTERPRISE_TYPE_COLUMN).toUpperCase();
+  const activity = detailOf(data, ENTERPRISE_ACTIVITY_COLUMN).toUpperCase();
+  return MSME_STATUS_BY_CATEGORY[type]?.[activity] ?? 'NON_MSME';
 }
 
 /**
@@ -75,6 +125,29 @@ export function msmeNumberOf(data) {
 async function lockMaster(client) {
   await client.query(
     'LOCK TABLE vendor_master, vendor_master_columns, vendor_master_applies IN SHARE ROW EXCLUSIVE MODE',
+  );
+}
+
+/**
+ * Stop keeping the typed-over values a file has just caught up with, inside
+ * the caller's transaction, for the vendors in `keys` (code_key). A value in
+ * vendor_master.edits equal to the file's own is no longer a correction, and
+ * kept it would stop the column following the file for good -- so it goes,
+ * and the next file's value shows. Compared as text, a blank and a missing
+ * column alike.
+ *
+ * Only a file can bring that about: the screen's save never keeps a value
+ * equal to the file's (PATCH in routes/vendorMaster.js).
+ */
+async function dropSettledEdits(client, keys) {
+  await client.query(
+    `UPDATE vendor_master v
+        SET edits = v.edits - ARRAY(SELECT e.key FROM jsonb_each_text(v.edits) AS e
+                                     WHERE e.value IS NOT DISTINCT FROM v.data ->> e.key)
+      WHERE v.code_key = ANY($1)
+        AND EXISTS (SELECT 1 FROM jsonb_each_text(v.edits) AS e
+                     WHERE e.value IS NOT DISTINCT FROM v.data ->> e.key)`,
+    [keys],
   );
 }
 
@@ -96,6 +169,8 @@ async function lockMaster(client) {
  *    file has takes the file's value, a blank included; a column the file
  *    lacks keeps its last value. It counts as updated when that changed
  *    anything, unchanged otherwise, and `updated_at` moves only when it did.
+ *    A value typed over the file's on the screen stays over it, unless the
+ *    file now says the same (dropSettledEdits).
  *  - last carried by a newer file: skipped, so a run applied late cannot undo
  *    a newer one.
  *
@@ -122,7 +197,7 @@ export async function applyVendorMaster(client, run, master, { full = true, at }
   const isNewest = !newest || newest <= seenAt;
 
   const { rows: stored } = await client.query(
-    'SELECT code_key, vendor_code, data, updated_at, last_seen_at FROM vendor_master WHERE code_key = ANY($1)',
+    'SELECT code_key, vendor_code, data, edits, updated_at, last_seen_at FROM vendor_master WHERE code_key = ANY($1)',
     [[...latest.keys()]],
   );
   const known = new Map(stored.map((r) => [r.code_key, r]));
@@ -137,13 +212,16 @@ export async function applyVendorMaster(client, run, master, { full = true, at }
     const data = Object.fromEntries(master.headers.map((header, i) => [header, valueOf(row.cells[i])]));
     const before = known.get(key);
     // Off the details as they will stand after the merge below -- the file's
-    // columns over what was there -- so a file without the column keeps the
-    // number an earlier one gave.
-    const msmeNo = msmeNumberOf({ ...(before?.data ?? {}), ...data });
+    // columns over what was there -- so a file without the columns keeps the
+    // number and status an earlier one gave; and a value typed over the file's
+    // on the screen still stands over it.
+    const shown = shownDetails({ ...(before?.data ?? {}), ...data }, before?.edits);
+    const msmeNo = msmeNumberOf(shown);
+    const msmeStatus = msmeStatusOf(shown);
 
     if (!before) {
       added += 1;
-      writes.push({ key, row, data, msmeNo, updatedAt: seenAt });
+      writes.push({ key, row, data, msmeNo, msmeStatus, updatedAt: seenAt });
       continue;
     }
     if (before.last_seen_at > seenAt) {
@@ -156,21 +234,21 @@ export async function applyVendorMaster(client, run, master, { full = true, at }
       master.headers.some((header) => valueOf(before.data[header]) !== data[header]);
     if (changed) updated += 1;
     else unchanged += 1;
-    writes.push({ key, row, data, msmeNo, updatedAt: changed ? seenAt : before.updated_at });
+    writes.push({ key, row, data, msmeNo, msmeStatus, updatedAt: changed ? seenAt : before.updated_at });
   }
 
   for (let start = 0; start < writes.length; start += CHUNK_SIZE) {
     const params = [run.id, seenAt];
     const tuples = writes.slice(start, start + CHUNK_SIZE).map((w) => {
-      params.push(w.key, w.row.vendorCode, JSON.stringify(w.data), w.updatedAt, w.msmeNo);
+      params.push(w.key, w.row.vendorCode, JSON.stringify(w.data), w.updatedAt, w.msmeNo, w.msmeStatus);
       const n = params.length;
-      return `($${n - 4}, $${n - 3}, $${n - 2}::jsonb, $1, $2, $${n - 1}, $2, $${n})`;
+      return `($${n - 5}, $${n - 4}, $${n - 3}::jsonb, $1, $2, $${n - 2}, $2, $${n - 1}, $${n})`;
     });
     // The WHERE repeats the newer-file check above, so the rule holds even if
     // the two ever drift apart.
     await client.query(
       `INSERT INTO vendor_master
-         (code_key, vendor_code, data, last_run_id, created_at, updated_at, last_seen_at, msme_no)
+         (code_key, vendor_code, data, last_run_id, created_at, updated_at, last_seen_at, msme_no, msme_status)
        VALUES ${tuples.join(', ')}
        ON CONFLICT (code_key) DO UPDATE
           SET vendor_code = EXCLUDED.vendor_code,
@@ -178,11 +256,13 @@ export async function applyVendorMaster(client, run, master, { full = true, at }
               last_run_id = EXCLUDED.last_run_id,
               updated_at = EXCLUDED.updated_at,
               last_seen_at = EXCLUDED.last_seen_at,
-              msme_no = EXCLUDED.msme_no
+              msme_no = EXCLUDED.msme_no,
+              msme_status = EXCLUDED.msme_status
         WHERE vendor_master.last_seen_at <= EXCLUDED.last_seen_at`,
       params,
     );
   }
+  await dropSettledEdits(client, writes.map((w) => w.key));
 
   // The column order. The newest file read whole sets it: its own columns, in
   // its own order, then any only an earlier file had. Anything else -- columns
@@ -334,22 +414,26 @@ export function applyPendingVendorMasters() {
 }
 
 /**
- * msme_no brought in line with each vendor's details, inside the caller's
- * transaction -- for vendors stored before the column existed, or by a server
- * that did not yet write it. Returns how many were changed.
+ * msme_no and msme_status brought in line with each vendor's details as shown
+ * (shownDetails), inside the caller's transaction -- for vendors stored before
+ * a column existed, or by a server that did not yet write it, and for every
+ * vendor when the rule behind either changes. Returns how many were changed.
  */
-async function syncMsmeNumbers(client) {
-  const { rows } = await client.query('SELECT id, data, msme_no FROM vendor_master');
+async function syncMsmeDetails(client) {
+  const { rows } = await client.query('SELECT id, data, edits, msme_no, msme_status FROM vendor_master');
   const stale = rows
-    .map((r) => ({ id: r.id, before: r.msme_no ?? null, msmeNo: msmeNumberOf(r.data) }))
-    .filter((r) => r.msmeNo !== r.before);
+    .map((r) => {
+      const shown = shownDetails(r.data, r.edits);
+      return { id: r.id, before: r, msmeNo: msmeNumberOf(shown), msmeStatus: msmeStatusOf(shown) };
+    })
+    .filter((r) => r.msmeNo !== (r.before.msme_no ?? null) || r.msmeStatus !== r.before.msme_status);
   if (stale.length > 0) {
     await client.query(
       `UPDATE vendor_master v
-          SET msme_no = u.msme_no
-         FROM unnest($1::int[], $2::text[]) AS u(id, msme_no)
+          SET msme_no = u.msme_no, msme_status = u.msme_status
+         FROM unnest($1::int[], $2::text[], $3::text[]) AS u(id, msme_no, msme_status)
         WHERE v.id = u.id`,
-      [stale.map((r) => r.id), stale.map((r) => r.msmeNo)],
+      [stale.map((r) => r.id), stale.map((r) => r.msmeNo), stale.map((r) => r.msmeStatus)],
     );
   }
   return stale.length;
@@ -358,17 +442,18 @@ async function syncMsmeNumbers(client) {
 /**
  * The migration's step, after schema.sql: apply every run not yet applied --
  * on the first migration, every reco stored before the master existed -- fill
- * in each vendor's MSME number (syncMsmeNumbers), then drop the per-run copy a
- * previous version of this screen kept (vendor_master_rows, and its two
- * columns on msme_reco_runs), which the master replaces. A second migration
- * does nothing.
+ * in each vendor's MSME number and MSME Status (syncMsmeDetails), then drop the
+ * per-run copy a previous version of this screen kept (vendor_master_rows, and
+ * its two columns on msme_reco_runs), which the master replaces. A second
+ * migration does nothing.
  *
- * Returns how many runs were applied and how many MSME numbers were filled in.
+ * Returns how many runs were applied and how many vendors had their MSME
+ * number or status filled in.
  */
 export async function backfillVendorMaster() {
   return withTransaction(async (client) => {
     const applied = await applyPendingRuns(client);
-    const msmeNumbers = await syncMsmeNumbers(client);
+    const msmeDetails = await syncMsmeDetails(client);
 
     // Only when there is something to drop: an ALTER locks msme_reco_runs
     // whether or not it finds the columns.
@@ -382,6 +467,6 @@ export async function backfillVendorMaster() {
       );
     }
 
-    return { applied, msmeNumbers };
+    return { applied, msmeDetails };
   });
 }

@@ -135,7 +135,7 @@ const ROW_KEYS = { divisionKey: folded('c.division_code'), unitKey: 'c.unit_key'
 /** The handovers of the ticked branches, or every one while none is ticked. */
 const BRANCH_SCOPE = phBranchScope(ROW_KEYS);
 
-/** One branch, by its Unit name (HIS): the Location dropdown, and an account's own grant. */
+/** Branches by their Unit name (HIS): the Location picker's, one or several, and an account's own grant. */
 const LOCATION_FILTER = phBranchPick(ROW_KEYS);
 
 /** The account the handover's branch banks through, off Ph-Configuration. */

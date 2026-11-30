@@ -51,11 +51,14 @@
  * in services/vendorMsme.js). A vendor it has no row for under either reads
  * as a dash in all four.
  *
- * What the hospitals have and this does not: the Ageing columns and their "as
- * of" date. The GRN age view is here from the GRN onward -- a pharmacy purchase
- * has no PR, PO or security step -- with each date read from the file that has
- * it: the GRN Purchase report, the BPAD bill status, the Vendor Age report,
- * the stamps this application writes and the bank's clearance (see
+ * The ageing columns are the hospitals' too, sorted here as there (see
+ * "Sorting by an ageing column" below) -- with one date read from another
+ * file: the Accounts views' Ageing counts from the BPAD bill status's Accounts
+ * Received Date, the pharmacies' Vendor Age report having no BillHandOverToAcc.
+ * The GRN age view is here from the GRN onward -- a pharmacy purchase has no
+ * PR, PO or security step -- with each date read from the file that has it:
+ * the GRN Purchase report, the BPAD bill status, the Vendor Age report, the
+ * stamps this application writes and the bank's clearance (see
  * TURNAROUND_DATES below).
  *
  * Read-only: nothing here writes.
@@ -66,6 +69,7 @@ import { requireAuth, requireScreen } from '../middleware/auth.js';
 import { asyncHandler, tablesNotMigrated } from '../middleware/error.js';
 import { STATUS } from '../services/reconcile.js';
 import { folded } from '../services/phIngest.js';
+import { chequeEditsJoin } from '../services/chequeEdits.js';
 import {
   PH_NONE_SELECTED,
   phBranchScope,
@@ -88,6 +92,9 @@ import {
   summarise,
   dataQuality,
   gapsFor,
+  ageBuckets,
+  ageSpanParams,
+  inAgeBucket,
   PHARMACY_CHAIN,
   PHARMACY_DIRECT_CHAIN,
 } from '../services/turnaround.js';
@@ -151,9 +158,10 @@ const ROW_KEYS = { divisionKey: 'a.division_key', unitKey: 'g.unit_key' };
 const BRANCH_SCOPE = phBranchScope(ROW_KEYS);
 
 /**
- * One branch, by its Unit name (HIS), as a clause -- see phBranchPick. Asked
+ * Branches by their Unit name (HIS), as a clause -- see phBranchPick. Asked
  * twice of every query, as results.js's branchClauses asks: for the account's
- * own branch grant, then for the Location dropdown's choice within it.
+ * own branch grant, then for the Location picker's choice within it, one
+ * branch or several.
  *
  * The grant is held against the pharmacy branches' Unit name: an account
  * confined to a name no pharmacy branch carries sees no pharmacy rows, and the
@@ -417,6 +425,8 @@ const CSD_STAGES = ['QUEUED', 'RECEIVED', 'APPROVED', 'REJECTED'];
  * sent nowhere yet, and with a cheque drawn up to hand over. Never a cash
  * bill: there is no cheque to hand CSD, so its picker offers Records alone
  * (canSendCsd on the page), and the route refuses it (phGrnStanding below).
+ * CLEARED is in the map but not offered or counted: it is a Cheque Prepared
+ * card now -- see ACTION_KEYS.
  *
  * It narrows on top of `progress` rather than replacing it.
  */
@@ -432,7 +442,83 @@ const ACTIONS = {
   ...Object.fromEntries(PROGRESS_KEYS.filter((key) => !NOT_ACTIONS.has(key)).map((key) => [key, PROGRESS[key]])),
   SEND_TO_CSD: `(${PROGRESS.NOT_SENT}) AND (${PROGRESS.CHEQUE_PREPARED})`,
 };
-const ACTION_KEYS = Object.keys(ACTIONS);
+
+/*
+ * Where a prepared cheque stands with the bank -- the Cheque Prepared
+ * section's three cards, Cheque Cleared, Uncleared and Stale, as the rows
+ * route takes them (`clearance`, see clearanceMap) and as the cheque-clearance
+ * route counts them. CLEARANCE_KEYS in results.js, which says why: they used
+ * to be Action values, a page loaded before they moved is still answered by
+ * `action`, and ACTION_KEYS -- the options the Action dropdown is counted for
+ * -- leaves them out.
+ */
+const CLEARANCE_KEYS = ['CLEARED', 'UNCLEARED', 'STALE'];
+const ACTION_KEYS = Object.keys(ACTIONS).filter((key) => !CLEARANCE_KEYS.includes(key));
+
+/*
+ * The Status column's two cheque warnings: STALE and UNCLEARED --
+ * clearanceClauses in results.js, which says why they are built per request
+ * for the date the page sends rather than held as constants. With the one
+ * thing the pharmacies add, as chequeClearance in the client does: a cash
+ * payment (PROGRESS.CASH_PAYMENT) has no cheque to clear, so it is never
+ * either. With CLEARED, the Cheque Prepared section's three cards.
+ */
+const STALE_CHEQUE_DAYS = 90;
+const CLEARANCE_ACTIONS = ['UNCLEARED', 'STALE'];
+
+function clearanceClauses(asOf) {
+  const stale = `(a.chq_date IS NOT NULL AND a.chq_date < ${asOf} - ${STALE_CHEQUE_DAYS})`;
+  const notCleared = `${CHEQUE_CLEARED_ON} IS NULL AND NOT (${PROGRESS.CASH_PAYMENT})`;
+  return {
+    UNCLEARED: `c.stage = 'MOVED_TO_ACCOUNTS' AND c.forwarded_to IS NOT NULL AND ${notCleared} AND NOT ${stale}`,
+    STALE: `${stale} AND ${notCleared}`,
+  };
+}
+
+/**
+ * `filters` (FILTERS_ON or FILTERS_OFF) with the cheque's standing with the
+ * bank added, for `asOf` (SQL): `clearance`, the Cheque Prepared section's
+ * three cards (clearanceMap); and the two warnings as Actions as well, so a
+ * page loaded before they left the Action dropdown is still answered. Not
+ * added to `actionKeys`: the dropdown does not offer them any more.
+ */
+function withClearance(filters, asOf) {
+  const clauses = clearanceClauses(asOf);
+  return {
+    ...filters,
+    actions: { ...filters.actions, ...clauses },
+    actionsWhere: { ...filters.actionsWhere, ...clauses },
+    clearance: clearanceMap(asOf),
+  };
+}
+
+/**
+ * The Cheque Prepared section's three cards as SQL, for `asOf` (SQL), keyed as
+ * the `clearance` parameter spells them. No parameters, as keyedFilter takes
+ * none -- fine in a WHERE clause, the Cheque view's per-row `hit` and the
+ * cheque-clearance route's FILTER aggregates alike.
+ */
+function clearanceMap(asOf) {
+  return { CLEARED: PROGRESS.CLEARED, ...clearanceClauses(asOf) };
+}
+
+/**
+ * The `asOf` date the page sends -- its "Ageing as of" date, today until the
+ * reader picks another -- as SQL: CURRENT_DATE when none is sent, refused when
+ * it is not a real day. Only a checked yyyy-MM-dd reaches the statement. What
+ * Stale and Uncleared count to (withClearance), and what a sorted ageing column
+ * counts to (ageSortLead): one date for the page, as on the hospital page.
+ */
+function clearanceAsOf(req) {
+  const asOf = String(req.query.asOf ?? '').trim();
+  if (!asOf) return 'CURRENT_DATE';
+  if (!isIsoDay(asOf)) {
+    const err = new Error(`Unknown "as of" date "${asOf}".`);
+    err.status = 400;
+    throw err;
+  }
+  return `DATE '${asOf}'`;
+}
 
 /**
  * A row of `<key>` count columns, as `{ KEY: n }` over ACTION_KEYS -- or over
@@ -729,6 +815,34 @@ export async function phReachedAccounts(db, dprNoKey, unitKey) {
 }
 
 /**
+ * Where a Vendor Age row's GRN stands, for the cheque edit route
+ * (routes/phAgeing.js) to ask before it writes, as phGrnStanding is asked by
+ * the two sending routes -- the page may have been loaded before a later BPAD
+ * status held the GRN back.
+ *
+ * `reached`: a GRN in Accounts is paired with the row -- its result points at
+ * it, and BEFORE_ACCOUNTS does not hold the GRN back (the rows are joined to
+ * their ageing row on the same terms, RESULT_JOINS). `cashPurchase`: that
+ * GRN's Purchase Type is Cash, folded as CASH_BILL folds it; with no Cheque No
+ * such a bill is a Cash Payment rather than Cheque Prepared.
+ *
+ * @returns `{ reached, cashPurchase }`, both false where no GRN is paired with the row
+ */
+export async function phAgeingStanding(db, ageingId) {
+  const { rows } = await db.query(
+    `SELECT (NOT ${BEFORE_ACCOUNTS}) AS reached,
+            (${folded('g.purchase_type')} = 'CASH') AS cash_purchase
+       FROM ph_reconciliation_results r
+       JOIN ph_grn_transactions g ON g.id = r.grn_transaction_id
+       ${BPAD_JOIN}
+      WHERE r.matched_ageing_id = $1
+      LIMIT 1`,
+    [ageingId],
+  );
+  return { reached: rows[0]?.reached === true, cashPurchase: rows[0]?.cash_purchase === true };
+}
+
+/**
  * The last time CSD rejected this GRN before whatever it is doing now -- see
  * PRIOR_REJECTION_JOIN in results.js. A reopened GRN reads as unsent, so
  * without this nothing on the row would say it had been round once already.
@@ -758,6 +872,7 @@ const ROW_COLUMNS = `
          a.net_amt, a.adj_pur_return, a.adjusted_jv, a.tds_jv,
          ${PAYABLE_AMOUNT} AS payable_amount,
          a.payment_doc_no, a.cheque_no, a.chq_date, a.payment_amt, a.balance,
+         a.id AS ageing_id,
          ${STORED_CHEQUE_NO} AS stored_cheque_no,
          ${ACCOUNT_NO} AS account_no,
          ${BRANCH_DIVISION_CODE} AS branch_division_code,
@@ -803,8 +918,150 @@ const ROW_JOINS = `
  */
 const ROW_SELECT = `${ROW_COLUMNS}, ${vendorColumns(VENDOR_CODE)} ${ROW_JOINS}`;
 
-/** In the order the purchase register lists them, upload by upload. */
-const ROW_ORDER = 'ORDER BY g.batch_id, g.source_row_no NULLS LAST, g.id';
+/**
+ * The page of rows, with each row's cheque details as they stood before each
+ * hand correction (routes/phAgeing.js writes them into ph_cheque_edits) --
+ * what the table's "Was …" line beneath Cheque No, Cheque Date and
+ * PaymentDocNo reads. Keyed as a pharmacy ageing row is known: by GRN number
+ * and division. Not on ROW_SELECT itself: the export reads every row and
+ * carries no hint. See chequeEditsJoin in services/chequeEdits.js.
+ */
+const CHEQUE_EDITS_JOIN = chequeEditsJoin(
+  'ph_cheque_edits',
+  'e.grn_number_key = a.grn_number_key AND e.division_key = a.division_key',
+);
+const ROW_SELECT_WITH_EDITS = `${ROW_COLUMNS}, ${vendorColumns(VENDOR_CODE)}, ce.cheque_edits ${ROW_JOINS} ${CHEQUE_EDITS_JOIN}`;
+
+/**
+ * In the order the purchase register lists them, upload by upload -- after an
+ * ageing sort's `lead` where one is pressed (ageSortLead below), which this
+ * order then breaks the ties of.
+ */
+const rowOrder = (lead = '') => `ORDER BY ${lead}g.batch_id, g.source_row_no NULLS LAST, g.id`;
+const ROW_ORDER = rowOrder();
+
+/* --------------------------------------------------------------------------
+   Sorting by an ageing column -- results.js's section of that name, over the
+   pharmacy rows.
+
+   The tables' ageing columns are worked out in the browser (services/ageing.js
+   in the client), to the "as of" date the reader picks. Pressing a column's
+   header asks for the rows in that column's order, and the order has to cover
+   every page rather than the rows on screen -- so it is done here, by the same
+   arithmetic, to the date the page sends. A row with no figure (a date
+   missing) goes last either way; the table's usual order breaks ties.
+
+   The Accounts views' Ageing counts from the BPAD bill status's Accounts
+   Received Date. The pharmacies' Vendor Age report has no BillHandOverToAcc --
+   the column is stored and never filled -- and that BPAD date is the one the
+   GRN age view already reads as the day a bill reached Accounts
+   (TURNAROUND_DATES). Every GRN in Accounts has one wherever a BPAD status is
+   on file, since that is what puts it in Accounts (BEFORE_ACCOUNTS). mapRow
+   hands it to the page as billHandoverToAcc, so the hospital table's Ageing
+   cell and the export's Ageing columns read it as they read the hospital
+   report's.
+   -------------------------------------------------------------------------- */
+
+/**
+ * The BPAD status's Age from GRN Date as SQL, given where its columns are:
+ * days from the GRN date to Accounts Received Date at Accounts, to `asOf` at
+ * Stores (where the bill has reached no desk), to BPAD Received Date at any
+ * other desk -- bpadAgeingSql in results.js, and bpadAgeDays in the client;
+ * keep the three in step.
+ */
+function bpadAgeingSql({ dept, accountsReceived, bpadReceived, grnDate }, asOf) {
+  return `((CASE upper(btrim(${dept}))
+      WHEN 'ACCOUNTS' THEN ${accountsReceived}
+      WHEN 'STORES' THEN ${asOf}
+      ELSE ${bpadReceived}
+    END) - ${grnDate})`;
+}
+
+/**
+ * Each sortable ageing column of a results row, by the name the page asks for
+ * it under -- RESULT_AGE_SQL in results.js:
+ *
+ *  - ageing:   the Accounts views' Ageing, Accounts Received Date to ChqDate,
+ *              or to `asOf` while there is no cheque date (ageingDays);
+ *  - bpadAge:  Pending GRNs at BPAD's Age from GRN Date, from the row's own
+ *              GRN Date (asBpadAgeRow) -- the BPAD status rides on every row
+ *              here (BPAD_JOIN), so no join has to be asked for;
+ *  - storeAge: Pending GRNs at GRN Store's, GRN Date to `asOf`
+ *              (grnStoreAgeDays).
+ */
+const RESULT_AGE_SQL = {
+  ageing: (asOf) => `(COALESCE(a.chq_date, ${asOf}) - pb.accounts_received_date)`,
+  bpadAge: (asOf) =>
+    bpadAgeingSql(
+      {
+        dept: 'pb.pending_with_dept',
+        accountsReceived: 'pb.accounts_received_date',
+        bpadReceived: 'pb.bpad_received_date',
+        grnDate: 'g.dpr_date',
+      },
+      asOf,
+    ),
+  storeAge: (asOf) => `(${asOf} - g.dpr_date)`,
+};
+
+/** The Cheque view's Ageing, off its folded row -- the representative bill's, which the table reads. See chequeRows. */
+const CHEQUE_AGE_SQL = (asOf) => `(COALESCE(z.chq_date, ${asOf}) - z.bpad_accounts_received_date)`;
+
+/**
+ * The BPAD view's sortable age columns, off the status's own row -- BPAD_AGE_SQL
+ * in results.js. See phBpadRows.
+ *
+ *  - bpadAge:          Age from GRN Date, from the row's own GRN Date;
+ *  - notIntegratedAge: the Not Integrated in Accounts card's Ageing, shown in
+ *                      its place while that card is pressed -- Accounts
+ *                      Received Date to `asOf` (notIntegratedAgeDays).
+ */
+const BPAD_ROW_AGE_SQL = {
+  bpadAge: (asOf) =>
+    bpadAgeingSql(
+      {
+        dept: 'b.pending_with_dept',
+        accountsReceived: 'b.accounts_received_date',
+        bpadReceived: 'b.bpad_received_date',
+        grnDate: 'b.grn_date',
+      },
+      asOf,
+    ),
+  notIntegratedAge: (asOf) => `(${asOf} - b.accounts_received_date)`,
+};
+
+/**
+ * The `sort` and `dir` parameters, read and checked: null when no ageing sort
+ * was asked for, `{ key, dir }` when one was. `keys` is which columns the
+ * asking query can sort by. ageSortParam in results.js, less the date: here it
+ * is the request's `asOf`, read by clearanceAsOf for the whole request.
+ *
+ * Refused rather than ignored when wrong: ignoring a bad value would hand back
+ * the rows in another order than the header says.
+ */
+function ageSortParam(req, keys) {
+  const key = String(req.query.sort ?? '').trim();
+  if (!key) return null;
+  const fail = (message) => {
+    const err = new Error(message);
+    err.status = 400;
+    throw err;
+  };
+  if (!keys.includes(key)) fail(`Cannot sort by "${key}" here.`);
+  const dir = String(req.query.dir ?? '').trim().toLowerCase();
+  if (dir !== 'asc' && dir !== 'desc') fail(`Unknown sort direction "${req.query.dir ?? ''}".`);
+  return { key, dir };
+}
+
+/**
+ * The ORDER BY lead for an ageing sort, ending in a comma so the usual order
+ * follows it -- or '' with none. `asOf` is SQL (clearanceAsOf): a checked date
+ * literal or CURRENT_DATE, so it goes into the statement as it is.
+ */
+function ageSortLead(sort, asOf, sqlFor) {
+  if (!sort) return '';
+  return `${sqlFor(asOf)} ${sort.dir.toUpperCase()} NULLS LAST, `;
+}
 
 function mapRow(r) {
   return {
@@ -862,6 +1119,15 @@ function mapRow(r) {
     chqDate: r.chq_date,
     paymentAmt: r.payment_amt,
     balance: r.balance,
+    // The Vendor Age row itself, which Cheque No, Cheque Date and PaymentDocNo
+    // can be typed over on (PATCH /api/op-pharmacy/ageing/:id/cheque,
+    // routes/phAgeing.js). Null while the GRN has no row -- pending, or held
+    // before Accounts -- and so nothing to edit.
+    ageingId: r.ageing_id ?? null,
+    // Those three as they stood before each hand correction, newest first --
+    // what the table's "Was …" line reads. The page of rows alone carries them
+    // (ROW_SELECT_WITH_EDITS); everywhere else this is empty.
+    chequeEdits: r.cheque_edits ?? [],
     // No cheque is meant for this bill -- a cash bill. See CHEQUE_EXEMPT.
     chequeExempt: r.cheque_exempt ?? false,
     // A cash bill in Accounts: a cash purchase with no cheque to its name,
@@ -883,6 +1149,12 @@ function mapRow(r) {
     pendingWithUser: r.bpad_pending_with_user ?? null,
     bpadReceivedDate: r.bpad_received_date ?? null,
     accountsReceivedDate: r.bpad_accounts_received_date ?? null,
+    // The day the bill reached Accounts, which the Accounts views' Ageing
+    // counts from: that same BPAD date, under the hospital rows' name, so the
+    // hospital table's Ageing cell and the export's Ageing columns read it
+    // unchanged -- see "Sorting by an ageing column" above, and RESULT_AGE_SQL,
+    // which sorts by it.
+    billHandoverToAcc: r.bpad_accounts_received_date ?? null,
     // The handover to CSD, if the GRN has been sent -- see RESULT_JOINS. The
     // dispatch id is what taking it back addresses; the stage is CSD's own
     // progress, and the remarks why they rejected it, where they have.
@@ -1194,10 +1466,18 @@ async function bpadSummary(db, scope) {
  * nothing else, so the dropdown built from them does not reshuffle as a search
  * is typed; the card's figure follows the search too, since its number has to
  * be the rows pressing it shows. `all` drops the pagination, for the export.
+ *
+ * `sort` is the age header, pressed -- `{ key, dir }` (ageSortParam), Age from
+ * GRN Date (bpadAge) or the Not Integrated card's Ageing (notIntegratedAge),
+ * see BPAD_ROW_AGE_SQL -- counted to `asOf` (SQL, see clearanceAsOf), so every
+ * page is in the order the column shows.
  */
 export async function phBpadRows(
   db,
-  { q, grant, location, msme, dept, notIntegrated = false, accountsFrom = '', all = false, page = 1, pageSize = 50 } = {},
+  {
+    q, grant, location, msme, dept, notIntegrated = false, accountsFrom = '', all = false, page = 1, pageSize = 50,
+    sort = null, asOf = 'CURRENT_DATE',
+  } = {},
 ) {
   const scope = { q, grant, location, msme };
   const from = String(accountsFrom || '').trim();
@@ -1211,7 +1491,7 @@ export async function phBpadRows(
   }
   if (notIntegrated) clauses.push(bpadNotIntegratedFilter(from, params));
   const where = whereFrom(clauses);
-  const order = 'ORDER BY b.batch_id, b.source_row_no NULLS LAST, b.id';
+  const order = `ORDER BY ${ageSortLead(sort, asOf, sort && BPAD_ROW_AGE_SQL[sort.key])}b.batch_id, b.source_row_no NULLS LAST, b.id`;
 
   const deptParams = [];
   const deptWhere = whereFrom([
@@ -1487,6 +1767,50 @@ export async function phSummary(db, { q, grant, location, msme, stepsOn = true }
 }
 
 /**
+ * The Cheque Prepared section's three cards -- the cheque-clearance route in
+ * results.js, over the pharmacies' scope: of the GRNs with a cheque prepared,
+ * how many the bank has cleared, how many are Uncleared and how many are
+ * Stale, each `{ count, cheques, amount }`. A cheque is its number within its
+ * unit, as everywhere here; amounts are g.total_amount, as every card's.
+ *
+ * Stale and Uncleared count to `asOf` (SQL -- see clearanceAsOf), as the rows
+ * route's `clearance` does, through the same clauses (clearanceMap), so a
+ * card's figure is the number of rows pressing it lists. Never narrowed by the
+ * card chosen or the Action dropdown, as the summary's cards are not.
+ */
+export async function phChequeClearance(db, { q, grant, location, msme, asOf = 'CURRENT_DATE' } = {}) {
+  const clauses = clearanceMap(asOf);
+  const params = [];
+  const where = whereFrom([...scopeClauses({ q, grant, location, msme }, params), `(${PROGRESS.CHEQUE_PREPARED})`]);
+  const { rows } = await db.query(
+    `SELECT ${CLEARANCE_KEYS.map((key) => {
+      const name = key.toLowerCase();
+      return `(COUNT(*) FILTER (WHERE ${clauses[key]}))::int AS ${name}_count,
+              (COUNT(DISTINCT (g.unit_key, a.cheque_no)) FILTER (
+                 WHERE (${clauses[key]}) AND COALESCE(a.cheque_no, '') <> ''
+              ))::int AS ${name}_cheques,
+              COALESCE(SUM(g.total_amount) FILTER (WHERE ${clauses[key]}), 0) AS ${name}_amount`;
+    }).join(',\n')}
+     ${RESULT_JOINS} ${where}`,
+    params,
+  );
+  const figures = rows[0] || {};
+  return Object.fromEntries(
+    CLEARANCE_KEYS.map((key) => {
+      const name = key.toLowerCase();
+      return [
+        key,
+        {
+          count: figures[`${name}_count`] ?? 0,
+          cheques: figures[`${name}_cheques`] ?? 0,
+          amount: Number(figures[`${name}_amount`] ?? 0),
+        },
+      ];
+    }),
+  );
+}
+
+/**
  * The rows' Cheque view: one row per cheque instead of one per GRN --
  * chequeRows in results.js, with a cheque being its number within its unit.
  *
@@ -1500,12 +1824,17 @@ export async function phSummary(db, { q, grant, location, msme, stepsOn = true }
 async function chequeRows(
   db,
   {
-    status, progress, action, dept, supplyType, q, grant, location, msme, chequeNo, unitKey,
-    all, withActionCounts, page, pageSize, stepsOn = true,
+    status, progress, action, clearance, dept, supplyType, q, grant, location, msme, chequeNo, unitKey,
+    all, withActionCounts, page, pageSize, stepsOn = true, asOf = 'CURRENT_DATE',
+    // The Ageing header, pressed (ageSortParam): the cheques in the order of
+    // the Ageing each row shows -- its representative bill's -- rather than
+    // the purchase register's.
+    sort = null,
   },
 ) {
-  // The Status and Action clauses for the CSD steps switch as it stands.
-  const filters = filtersFor(stepsOn);
+  // The Status and Action clauses for the CSD steps switch as it stands, with
+  // the Cheque Prepared cards' (Stale and Uncleared) for the date the page sent.
+  const filters = withClearance(filtersFor(stepsOn), asOf);
   const params = [];
   const baseWhere = whereFrom([
     statusFilter(status, params),
@@ -1521,13 +1850,16 @@ async function chequeRows(
   const scopeHitClauses = [
     searchFilter(q, params),
     keyedFilter(progress, filters.progress),
+    // A Cheque Prepared card: which cheques are listed, never what one adds
+    // up to -- so here, and not in baseWhere.
+    keyedFilter(clearance, filters.clearance),
     deskFilter(dept, params),
     supplyTypeFilter(supplyType, VENDOR_CODE),
   ].filter(Boolean);
   const hitClauses = [...scopeHitClauses, keyedFilter(action, filters.actions)].filter(Boolean);
   // COALESCE because an ILIKE over a null column is null, not false.
   const hit = `COALESCE((${hitClauses.length > 0 ? hitClauses.join(' AND ') : 'TRUE'}), FALSE)`;
-  const order = 'z.grn_batch_id, z.grn_row_no NULLS LAST, z.grn_id';
+  const order = `${ageSortLead(sort, asOf, CHEQUE_AGE_SQL)}z.grn_batch_id, z.grn_row_no NULLS LAST, z.grn_id`;
 
   const [{ rows: countRows }, { rows }, counted] = await Promise.all([
     db.query(
@@ -1598,11 +1930,13 @@ async function chequeRows(
  *
  * `status` is a verdict, VALID for the two matched ones, or ALL; `progress` is
  * one Status value (see PROGRESS) and `action` one Action value on top of it
- * (see ACTIONS); `dept` is one BPAD desk, or one of the two sentinels (see
+ * (see ACTIONS); `clearance` is one Cheque Prepared card (CLEARANCE_KEYS),
+ * counted to `asOf`; `dept` is one BPAD desk, or one of the two sentinels (see
  * deskFilter); `chequeNo` with `unitKey` is one cheque's bills. Every filter
  * narrows on top of the others, and all of them inside the page's scope -- the
  * search, the ticked branches, the account's grant and the Location dropdown.
- * The caller has checked `status`, `progress` and `action` are ones this knows.
+ * The caller has checked `status`, `progress`, `action` and `clearance` are
+ * ones this knows.
  *
  * `view` 'cheque' folds the rows into one per cheque (chequeRows). `all` drops
  * the pagination, for the export. `withActionCounts` adds `actionCounts`: how
@@ -1619,6 +1953,7 @@ export async function phResultRows(
     status,
     progress,
     action,
+    clearance,
     dept,
     supplyType,
     q,
@@ -1633,16 +1968,24 @@ export async function phResultRows(
     page = 1,
     pageSize = 50,
     stepsOn = true,
+    // The date the Stale and Uncleared cards count to, as SQL -- see
+    // clearanceAsOf. Also what a sorted ageing column counts to.
+    asOf = 'CURRENT_DATE',
+    // An ageing column's header, pressed: `{ key, dir }` (ageSortParam) -- the
+    // rows in that column's order, to `asOf`, across every page. Null for the
+    // purchase register's order.
+    sort = null,
   } = {},
 ) {
   if (String(view || '').toLowerCase() === CHEQUE_VIEW) {
     return chequeRows(db, {
-      status, progress, action, dept, supplyType, q, grant, location, msme, chequeNo, unitKey,
-      all, withActionCounts, page, pageSize, stepsOn,
+      status, progress, action, clearance, dept, supplyType, q, grant, location, msme, chequeNo, unitKey,
+      all, withActionCounts, page, pageSize, stepsOn, asOf, sort,
     });
   }
+  const order = sort ? rowOrder(ageSortLead(sort, asOf, RESULT_AGE_SQL[sort.key])) : ROW_ORDER;
 
-  const filterSet = filtersFor(stepsOn);
+  const filterSet = withClearance(filtersFor(stepsOn), asOf);
   const params = [];
   // Every filter bar the Action one, which is added on top below -- kept apart
   // so the Action dropdown's counts can be taken over the rest.
@@ -1650,6 +1993,9 @@ export async function phResultRows(
     statusFilter(status, params),
     ...scopeClauses({ q, grant, location, msme }, params),
     keyedFilter(progress, filterSet.progressWhere),
+    // The Cheque Prepared section's Cheque Cleared / Uncleared / Stale cards.
+    // No parameter; see clearanceMap.
+    keyedFilter(clearance, filterSet.clearance),
     deskFilter(dept, params),
     // The Cheque Not Prepared section's Stents / Regular cards: the vendor's
     // Supply Type off the Vendor Master. No parameter; see supplyTypeFilter.
@@ -1661,9 +2007,9 @@ export async function phResultRows(
   const [{ rows: countRows }, { rows }, counted] = await Promise.all([
     db.query(`SELECT COUNT(*)::int AS total ${RESULT_JOINS} ${where}`, params),
     all
-      ? db.query(`${ROW_SELECT} ${where} ${ROW_ORDER}`, params)
+      ? db.query(`${ROW_SELECT} ${where} ${order}`, params)
       : db.query(
-          `${ROW_SELECT} ${where} ${ROW_ORDER}
+          `${ROW_SELECT_WITH_EDITS} ${where} ${order}
            LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
           [...params, pageSize, (page - 1) * pageSize],
         ),
@@ -1769,16 +2115,27 @@ function turnaroundDates(r) {
  * `stepsOn` is OP Pharmacy's CSD steps switch, on unless said: off, the run is
  * measured without the three stages only CSD could record
  * (PHARMACY_DIRECT_CHAIN), and the answer says so (`csdStepsOff`).
+ *
+ * `spanFrom`, `spanTo` and `ageBucket` are the day-range tabs' -- the one span
+ * picked on the screen, and a tab pressed -- as on the hospitals' report (see
+ * ageSpanParams in services/turnaround.js): with a span the answer carries the
+ * tabs' figures over every row in scope (`ageBuckets`), and with a tab the rows
+ * and `total` are that range's alone.
  */
 export async function phTurnaround(
   db,
-  { q, grant, location, msme, page = 1, pageSize = 50, all = false, stepsOn = true } = {},
+  {
+    q, grant, location, msme, page = 1, pageSize = 50, all = false, stepsOn = true,
+    spanFrom, spanTo, ageBucket,
+  } = {},
 ) {
   const chain = stepsOn ? PHARMACY_CHAIN : PHARMACY_DIRECT_CHAIN;
+  const { span, bucket } = ageSpanParams({ spanFrom, spanTo, ageBucket }, chain);
   const params = [];
-  const where = whereFrom([`a.id IS NOT NULL`, ...scopeClauses({ q, grant, location, msme }, params)]);
+  const clauses = [`a.id IS NOT NULL`, ...scopeClauses({ q, grant, location, msme }, params)];
+  const where = whereFrom(clauses);
 
-  const rowsSql = `
+  const rowsSqlWhere = (whereSql) => `
        SELECT r.status, g.id AS grn_id, a.id AS ageing_id,
               g.dpr_no, g.bill_date, g.vendor_name, g.vendor_code, g.location, g.total_amount,
               a.division_code, a.net_amt, a.adj_pur_return, a.adjusted_jv, a.tds_jv,
@@ -1786,28 +2143,63 @@ export async function phTurnaround(
               a.grn_doc, a.grn_no, a.bill_no, a.cheque_no, a.payment_doc_no,
               ${TURNAROUND_DATES},
               ${vendorColumns(VENDOR_CODE)}
+       ${RESULT_JOINS} ${whereSql} ${ROW_ORDER}`;
+  const rowsSql = rowsSqlWhere(where);
+  // The population: every row's dates, with its GRN id and PayableAmount, in
+  // the table's order -- what the statistics and the day-range tabs are taken
+  // over, and what a tab pressed pages through.
+  const populationSql = `SELECT a.grn_no, g.id AS grn_id, ${PAYABLE_AMOUNT} AS payable_amount, ${TURNAROUND_DATES}
        ${RESULT_JOINS} ${where} ${ROW_ORDER}`;
+  const datedOf = (r) => ({
+    grnNo: r.grn_no,
+    grnId: r.grn_id,
+    payableAmount: r.payable_amount,
+    ...turnaroundDates(r),
+  });
 
-  let population;
+  let dated;
   let rows;
+  let total;
   if (all) {
     ({ rows } = await db.query(rowsSql, params));
-    population = rows;
+    dated = rows.map(datedOf);
+    // A tab's sheet, if one is asked for: the export's rows narrowed as the
+    // table's are.
+    if (bucket) rows = rows.filter((r, i) => inAgeBucket(dated[i], span, bucket));
+    total = bucket ? rows.length : dated.length;
+  } else if (bucket) {
+    // A range pressed: its rows are known only once every row's dates are in,
+    // so the page is read after the population -- the ids of the range's rows
+    // for this page, in the table's order, then those rows whole.
+    dated = (await db.query(populationSql, params)).rows.map(datedOf);
+    const matching = dated.filter((row) => inAgeBucket(row, span, bucket));
+    total = matching.length;
+    const ids = matching.slice((page - 1) * pageSize, page * pageSize).map((row) => row.grnId);
+    rows =
+      ids.length === 0
+        ? []
+        : (
+            await db.query(rowsSqlWhere(whereFrom([...clauses, `g.id = ANY($${params.length + 1}::int[])`])), [
+              ...params,
+              ids,
+            ])
+          ).rows;
   } else {
+    let population;
     [{ rows: population }, { rows }] = await Promise.all([
-      db.query(`SELECT a.grn_no, ${TURNAROUND_DATES} ${RESULT_JOINS} ${where}`, params),
+      db.query(populationSql, params),
       db.query(`${rowsSql} LIMIT $${params.length + 1} OFFSET $${params.length + 2}`, [
         ...params,
         pageSize,
         (page - 1) * pageSize,
       ]),
     ]);
+    dated = population.map(datedOf);
+    total = dated.length;
   }
 
-  const dated = population.map((r) => ({ grnNo: r.grn_no, ...turnaroundDates(r) }));
   const { stages, overall } = summarise(dated, chain);
   const { era, impossible, backwards } = dataQuality(dated, { chain });
-  const total = dated.length;
 
   return {
     stages,
@@ -1857,6 +2249,9 @@ export async function phTurnaround(
       };
       return { ...row, gaps: gapsFor(row, chain) };
     }),
+    // The day-range tabs, for the one span asked about -- see GET
+    // /:id/turnaround in results.js.
+    ...(span ? { ageSpan: span, ageBucket: bucket, ageBuckets: ageBuckets(dated, span) } : {}),
     ...stepsEcho(stepsOn),
   };
 }
@@ -1879,7 +2274,32 @@ phResultsRouter.get(
   }),
 );
 
-/** GET /api/op-pharmacy/results/turnaround?q=&location=&msme=&page=&pageSize=&all= -- see phTurnaround. */
+/**
+ * GET /api/op-pharmacy/results/cheque-clearance?q=&location=&msme=&asOf= -- the
+ * Cheque Prepared section's Cheque Cleared, Uncleared and Stale cards, Stale and
+ * Uncleared counted to `asOf` (today when not sent). See phChequeClearance.
+ * Its own request rather than part of the summary, as on the hospitals' page:
+ * it hangs on that date, which nothing in the summary does.
+ */
+phResultsRouter.get(
+  '/cheque-clearance',
+  asyncHandler(async (req, res) => {
+    res.json({
+      clearance: await phChequeClearance(POOL, {
+        q: req.query.q,
+        location: req.query.location,
+        msme: req.query.msme,
+        grant: branchFor(req.user),
+        asOf: clearanceAsOf(req),
+      }),
+    });
+  }),
+);
+
+/**
+ * GET /api/op-pharmacy/results/turnaround?q=&location=&msme=&page=&pageSize=&all=&spanFrom=&spanTo=&ageBucket=
+ * -- see phTurnaround.
+ */
 phResultsRouter.get(
   '/turnaround',
   asyncHandler(async (req, res) => {
@@ -1895,6 +2315,10 @@ phResultsRouter.get(
         pageSize,
         all: String(req.query.all || '') === '1',
         stepsOn: (await csdSteps()).pharmacy,
+        // The day-range tabs -- checked in phTurnaround (ageSpanParams).
+        spanFrom: req.query.spanFrom,
+        spanTo: req.query.spanTo,
+        ageBucket: req.query.ageBucket,
       }),
     );
   }),
@@ -1902,7 +2326,9 @@ phResultsRouter.get(
 
 /**
  * GET /api/op-pharmacy/results/bpad?q=&location=&dept=&notIntegrated=&accountsFrom=&page=&pageSize=&all=
- * -- see phBpadRows.
+ *   &sort=&dir=&asOf= -- see phBpadRows. `sort=bpadAge` with `dir=asc|desc` orders the rows by
+ *   Age from GRN Date, a bill still at Stores counted to `asOf` (today when not sent);
+ *   `sort=notIntegratedAge` by the Not Integrated card's Ageing, Accounts Received Date to `asOf`.
  */
 phResultsRouter.get(
   '/bpad',
@@ -1929,14 +2355,22 @@ phResultsRouter.get(
         all: String(req.query.all || '') === '1',
         page,
         pageSize,
+        // The age header, pressed -- see ageSortParam and BPAD_ROW_AGE_SQL.
+        sort: ageSortParam(req, Object.keys(BPAD_ROW_AGE_SQL)),
+        asOf: clearanceAsOf(req),
       }),
     );
   }),
 );
 
 /**
- * GET /api/op-pharmacy/results?status=&progress=&action=&actionCounts=&dept=&q=&location=
- *   &chequeNo=&unitKey=&view=&all=&page=&pageSize= -- see phResultRows.
+ * GET /api/op-pharmacy/results?status=&progress=&clearance=&action=&actionCounts=&dept=&q=&location=
+ *   &chequeNo=&unitKey=&view=&all=&page=&pageSize=&sort=&dir=&asOf= -- see phResultRows.
+ *   `clearance` is a Cheque Prepared card: CLEARED, UNCLEARED or STALE. `asOf` is the
+ *   page's "Ageing as of" date: what the Stale and Uncleared cards count to, and what a
+ *   sorted ageing column counts to; today when not sent. `sort` (ageing, bpadAge,
+ *   storeAge -- ageing alone on the Cheque view) with `dir=asc|desc` orders the rows by
+ *   that column -- see RESULT_AGE_SQL. With `all=1` it is the export's: every row.
  */
 phResultsRouter.get(
   '/',
@@ -1951,10 +2385,22 @@ phResultsRouter.get(
       return res.status(400).json({ error: `Unknown status "${req.query.progress}".` });
     }
 
+    // Every Action the route answers: the ones offered, and the cheque's
+    // standing with the bank, which a page loaded before it moved to the Cheque
+    // Prepared cards may still ask for this way -- see CLEARANCE_KEYS.
     const action = String(req.query.action || '').toUpperCase();
-    if (action && !ACTIONS[action]) {
+    if (action && !ACTIONS[action] && !CLEARANCE_ACTIONS.includes(action)) {
       return res.status(400).json({ error: `Unknown action "${req.query.action}".` });
     }
+    // The Cheque Prepared section's cards -- Cheque Cleared, Uncleared, Stale
+    // -- narrowing on top of `progress`, with the Action filter on top of
+    // both. Refused when unknown, so a typo cannot quietly list every row.
+    const clearance = String(req.query.clearance || '').trim().toUpperCase();
+    if (clearance && !CLEARANCE_KEYS.includes(clearance)) {
+      return res.status(400).json({ error: `Unknown cheque status "${req.query.clearance}".` });
+    }
+    // The date Stale and Uncleared count to -- see clearanceAsOf.
+    const asOf = clearanceAsOf(req);
 
     // Refused when unknown, so a typo cannot quietly list every row.
     const supplyType = String(req.query.supplyType || '').trim().toUpperCase();
@@ -1965,12 +2411,18 @@ phResultsRouter.get(
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, Number(req.query.pageSize) || 50));
     const chequeNo = String(req.query.chequeNo || '').trim();
+    // An ageing column's header, pressed -- see ageSortParam. The Accounts
+    // Ageing on either view; on GRN rows also the two Age from GRN Date
+    // columns, Pending GRNs at BPAD's and the GRN Store's.
+    const chequeView = String(req.query.view || '').toLowerCase() === CHEQUE_VIEW;
+    const sort = ageSortParam(req, chequeView ? ['ageing'] : ['ageing', 'bpadAge', 'storeAge']);
 
     return res.json(
       await phResultRows(POOL, {
         status,
         progress,
         action,
+        clearance,
         dept: req.query.dept,
         supplyType,
         q: req.query.q,
@@ -1986,6 +2438,8 @@ phResultsRouter.get(
         page,
         pageSize,
         stepsOn: (await csdSteps()).pharmacy,
+        asOf,
+        sort,
       }),
     );
   }),

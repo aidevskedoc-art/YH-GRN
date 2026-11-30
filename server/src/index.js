@@ -19,6 +19,7 @@ import { phResultsRouter } from './routes/phResults.js';
 import { phCsdRouter } from './routes/phCsd.js';
 import { phRecordsRouter } from './routes/phRecords.js';
 import { phAccountsReturnsRouter } from './routes/phAccountsReturns.js';
+import { phAgeingRouter } from './routes/phAgeing.js';
 import { purgeOldLogs } from './services/activityLog.js';
 import { applyPendingVendorMasters } from './services/vendorMaster.js';
 import { errorHandler } from './middleware/error.js';
@@ -78,6 +79,9 @@ app.use('/api/op-pharmacy/config', phConfigRouter);
 // What the uploads came to: each pharmacy GRN with its verdict, its cheque and
 // the bank statement's answer on it. Read-only.
 app.use('/api/op-pharmacy/results', phResultsRouter);
+// Cheque details typed over on a pharmacy ageing row -- /api/ageing for the
+// pharmacies, and the one write their results rows take.
+app.use('/api/op-pharmacy/ageing', phAgeingRouter);
 // The pharmacies' own CSD queue -- the CS Department screen's "OP Pharmacy CSD"
 // view, as /api/csd is its "Hospital CSD" one.
 app.use('/api/op-pharmacy/csd', phCsdRouter);

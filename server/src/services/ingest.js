@@ -9,9 +9,9 @@
  * data about rows already stored, so it replaces them rather than adding a
  * second copy beside them:
  *
- *  - a GRN row, by its GRN number;
+ *  - a GRN row, by its GRN number and Location (see below);
  *  - a GRN's ageing rows, all of them together, by the GRN number they are
- *    about;
+ *    about and the division they are filed under;
  *  - a bank transaction, when the new statement carries the same one;
  *  - a GRN's BPAD register rows, as before (clearBpadRecordsFor).
  *
@@ -21,12 +21,44 @@
  *
  * `batch_id` on a row therefore says which upload last brought it. The upload
  * itself stays listed with the file names and row counts it arrived with.
+ *
+ * WHAT A GRN IS KNOWN BY. Its number AND its Location. The hospitals number
+ * some GRN series independently -- Secunderabad and HITECH City each have a
+ * GBMW0000780, against different vendors for different bills -- and known by
+ * the number alone the two were one GRN: the upload kept whichever came later
+ * in the report and dropped the other. So each identity below carries the
+ * branch, in whichever words the report in question writes it:
+ *
+ *   a GRN row              number + unit_key      (the GRN report's Location, folded)
+ *   its ageing rows        number + division_key  (the DivisionCode, folded)
+ *   its BPAD rows          number + vendor code + unit_key of the GRN matched
+ *   its CSD and Records    number + unit_key
+ *   handovers
+ *
+ * The same scheme, and the same column names, as the pharmacies' (see
+ * services/phIngest.js). The fold is normKey's (services/normalize.js).
  */
 import { withTransaction } from '../db/pool.js';
 import { matchGrnAgeingPair } from './reconcile.js';
+import { normKey } from './normalize.js';
+import { sameBranchSql } from './branchScope.js';
 
 /** Rows per multi-row INSERT. Keeps well under Postgres' 65535 parameter cap. */
 const CHUNK_SIZE = 500;
+
+/**
+ * A parsed GRN row's Location key, and a parsed ageing row's division key --
+ * the halves of what each is known by beside its number (see above). The
+ * parser fills both (services/excelParser.js); folded here from the column
+ * itself for a row built some other way, so the rule holds whoever calls.
+ */
+function grnUnitKey(row) {
+  return row.unitKey ?? normKey(row.location);
+}
+
+function ageingDivisionKey(row) {
+  return row.divisionKey ?? normKey(row.divisionCode);
+}
 
 /**
  * Insert `rows` into `table`, `CHUNK_SIZE` at a time, returning the new ids in
@@ -79,10 +111,15 @@ export async function bulkInsert(client, table, columns, rows, toValues) {
  * it used to go.
  *
  * Keyed on the vendor code and the GRN number together -- the same pair the
- * register was matched on in the first place -- and only on the pairs this
- * upload actually carries. A GRN this upload says nothing about keeps the rows
- * it has: uploading May's register must not blank out April's answers, and a
- * delete scoped to the table rather than to these keys would do exactly that.
+ * register was matched on in the first place -- and the Location of the GRN
+ * the row was matched to (unit_key), so a register naming Secunderabad's
+ * GBMW0000780 leaves HITECH City's rows for theirs where they are. Only on the
+ * keys this upload actually carries: a GRN this upload says nothing about
+ * keeps the rows it has. Uploading May's register must not blank out April's
+ * answers, and a delete scoped to the table rather than to these keys would do
+ * exactly that. A row stored before unit_key existed and never given one (its
+ * number and vendor named more than one GRN) goes with whichever GRN of its
+ * number and vendor this upload brings -- it can only be the older answer.
  *
  * Deletes per GRN rather than per row, so the register's own repeats survive.
  * It writes a GRN once per invoice across a split bill, and all of those rows
@@ -93,6 +130,7 @@ export async function bulkInsert(client, table, columns, rows, toValues) {
 async function clearBpadRecordsFor(client, rows) {
   const vendorCodeKeys = [];
   const grnNoKeys = [];
+  const unitKeys = [];
 
   for (const row of rows) {
     // Both halves are filled on every row that gets this far -- a register row
@@ -102,22 +140,24 @@ async function clearBpadRecordsFor(client, rows) {
     if (!row.vendorCodeKey || !row.grnNoKey) continue;
     vendorCodeKeys.push(row.vendorCodeKey);
     grnNoKeys.push(row.grnNoKey);
+    unitKeys.push(row.unitKey ?? '');
   }
 
   if (grnNoKeys.length === 0) return 0;
 
-  // Two parallel arrays rather than a few thousand placeholders: unnest pairs
-  // them back up positionally, and DISTINCT folds the register's own repeats
-  // down to the one key they share before the join sees them.
+  // Parallel arrays rather than a few thousand placeholders: unnest pairs them
+  // back up positionally, and DISTINCT folds the register's own repeats down
+  // to the one key they share before the join sees them.
   const { rowCount } = await client.query(
     `DELETE FROM bpad_records b
       USING (
         SELECT DISTINCT *
-        FROM unnest($1::text[], $2::text[]) AS t(vendor_code_key, grn_no_key)
+        FROM unnest($1::text[], $2::text[], $3::text[]) AS t(vendor_code_key, grn_no_key, unit_key)
       ) k
       WHERE b.vendor_code_key = k.vendor_code_key
-        AND b.grn_no_key      = k.grn_no_key`,
-    [vendorCodeKeys, grnNoKeys],
+        AND b.grn_no_key      = k.grn_no_key
+        AND (b.unit_key = k.unit_key OR b.unit_key = '')`,
+    [vendorCodeKeys, grnNoKeys, unitKeys],
   );
 
   return rowCount;
@@ -139,14 +179,22 @@ async function clearBpadRecordsFor(client, rows) {
  * CSD entirely, and reopening either would throw away an answer nobody asked to
  * revisit.
  *
- * Only the keys this upload actually carries -- the same scoping
+ * Only the GRNs this upload actually carries -- the same scoping
  * clearBpadRecordsFor uses, and for the same reason. Uploading May's reports
  * must not reopen a rejection about a GRN May says nothing about. Both files'
- * keys count: the GRN report names a GRN directly, and an ageing report naming
+ * rows count: the GRN report names a GRN directly, and an ageing report naming
  * it is equally a new statement about that bill.
  *
- * Archived rather than dropped, because dpr_no_key is UNIQUE on csd_dispatches
- * -- there is no room for the old rejection beside the new handover -- and
+ * A handover being for one GRN -- its number and its Location -- each report
+ * names one in its own words: the GRN report by the number and the Location
+ * (unit_key), the ageing report by the number and the DivisionCode, held
+ * against the handover's own copy of the division it was sent with. So another
+ * branch's report carrying the same number reopens nothing of this branch's.
+ * Only a GRN the ageing report has can be sent, so a handover has that copy;
+ * one whose DivisionCode was blank is reopened by the GRN report alone.
+ *
+ * Archived rather than dropped, because the GRN is unique on csd_dispatches --
+ * there is no room for the old rejection beside the new handover -- and
  * deleting it outright would take CSD's reason with it. See
  * csd_rejection_history in schema.sql.
  *
@@ -159,25 +207,43 @@ async function clearBpadRecordsFor(client, rows) {
  * rule is "this GRN appears in an upload", and nothing here can tell a
  * corrected report from the same one sent twice.
  */
-async function reopenRejectedFor(client, batchId, grnKeys) {
-  if (grnKeys.length === 0) return 0;
+async function reopenRejectedFor(client, batchId, grnRows, ageingRows) {
+  const grns = grnRows.filter((r) => r.dprNoKey);
+  const ageing = ageingRows.filter((r) => r.grnNumberKey && ageingDivisionKey(r));
+  if (grns.length === 0 && ageing.length === 0) return 0;
 
   const { rowCount } = await client.query(
     `WITH superseded AS (
        DELETE FROM csd_dispatches c
         WHERE c.stage = 'REJECTED'
-          AND c.dpr_no_key = ANY($1)
+          AND (
+            EXISTS (
+              SELECT 1 FROM unnest($1::text[], $2::text[]) AS k(dpr_no_key, unit_key)
+               WHERE k.dpr_no_key = c.dpr_no_key AND k.unit_key = c.unit_key
+            )
+            OR EXISTS (
+              SELECT 1 FROM unnest($3::text[], $4::text[]) AS k(grn_number_key, division_key)
+               WHERE k.grn_number_key = c.dpr_no_key
+                 AND k.division_key = regexp_replace(upper(COALESCE(c.division_code, '')), '[^A-Z0-9]', '', 'g')
+            )
+          )
        RETURNING c.*
      )
      INSERT INTO csd_rejection_history
-       (dpr_no_key, dpr_no, division_code, location, bill_no, vendor_code,
+       (dpr_no_key, unit_key, dpr_no, division_code, location, bill_no, vendor_code,
         vendor_name, cheque_no, payable_amount, reject_remarks, rejected_at,
         rejected_by, sent_at, sent_by, superseded_by_batch_id)
-     SELECT dpr_no_key, dpr_no, division_code, location, bill_no, vendor_code,
+     SELECT dpr_no_key, unit_key, dpr_no, division_code, location, bill_no, vendor_code,
             vendor_name, cheque_no, payable_amount, reject_remarks, rejected_at,
-            stage_by, sent_at, sent_by, $2
+            stage_by, sent_at, sent_by, $5
        FROM superseded`,
-    [grnKeys, batchId],
+    [
+      grns.map((r) => r.dprNoKey),
+      grns.map(grnUnitKey),
+      ageing.map((r) => r.grnNumberKey),
+      ageing.map(ageingDivisionKey),
+      batchId,
+    ],
   );
 
   return rowCount;
@@ -212,13 +278,15 @@ async function lockUploadTables(client) {
 }
 
 /**
- * The GRN report's rows, one per GRN number -- the last row wins.
+ * The GRN report's rows, one per GRN -- per number and Location -- the last row
+ * winning.
  *
  * A report is not expected to carry a GRN twice, but nothing in the parser
  * stops it, and a second row would break the one-row-per-GRN rule (and the
  * unique index behind it). The later row is kept, as the later of two uploads
- * would be. A row whose GRN number folds to nothing is kept as it is: there is
- * no telling two of those apart.
+ * would be. Two Locations' rows of one number are two GRNs -- Secunderabad's
+ * GBMW0000780 and HITECH City's -- and both are kept. A row whose GRN number
+ * folds to nothing is kept as it is: there is no telling two of those apart.
  *
  * Exported for routes/batches.js, which builds the BPAD register's filler rows
  * and the upload's summary from the same rows this stores. Applied again here
@@ -228,19 +296,21 @@ export function lastRowPerGrn(grnRows) {
   const seen = new Set();
   const kept = [];
   for (let i = grnRows.length - 1; i >= 0; i -= 1) {
-    const key = grnRows[i].dprNoKey;
-    if (key) {
+    const row = grnRows[i];
+    if (row.dprNoKey) {
+      const key = `${row.dprNoKey}|${grnUnitKey(row)}`;
       if (seen.has(key)) continue;
       seen.add(key);
     }
-    kept.push(grnRows[i]);
+    kept.push(row);
   }
   return kept.reverse();
 }
 
 /**
  * Hand-typed cheque clearance dates on the ageing rows about to be replaced,
- * by GRN and cheque number.
+ * by GRN number, division and cheque number -- what a row is replaced by, so a
+ * date typed against one branch's cheque is never carried onto another's.
  *
  * cheque_clearance_override is the one column on an ageing row that is not
  * the report's: it is written by PATCH /api/ageing/:id/dates (routes/results.js;
@@ -248,12 +318,13 @@ export function lastRowPerGrn(grnRows) {
  * report cannot carry it, so it is carried across to the new row for the same
  * cheque. The seven stage dates that route can also change are the report's
  * own columns, and the new report's values replace them -- a correction there
- * does not outlive the next report naming the GRN.
+ * does not outlive the next report naming the GRN. The three cheque details
+ * are the exception: see carryChequeEditsFor below.
  */
 async function clearanceOverridesFor(client, keys) {
   if (keys.length === 0) return new Map();
   const { rows } = await client.query(
-    `SELECT grn_number_key, cheque_no, cheque_clearance_override
+    `SELECT grn_number_key, division_key, cheque_no, cheque_clearance_override
        FROM vendor_ageing
       WHERE grn_number_key = ANY($1)
         AND cheque_clearance_override IS NOT NULL
@@ -262,8 +333,108 @@ async function clearanceOverridesFor(client, keys) {
     [keys],
   );
   // Oldest first, so where two copies disagree the newer one is what is kept.
-  return new Map(rows.map((r) => [`${r.grn_number_key}|${r.cheque_no}`, r.cheque_clearance_override]));
+  return new Map(
+    rows.map((r) => [`${r.grn_number_key}|${r.division_key}|${r.cheque_no}`, r.cheque_clearance_override]),
+  );
 }
+
+/**
+ * Cheque details typed over on the GRNs this upload replaces, put back on the
+ * rows that replace them.
+ *
+ * Cheque No, ChqDate and PaymentDocNo can be typed over from the Accounts
+ * screens (PATCH /api/ageing/:id/cheque in routes/results.js). They are the
+ * report's own columns, so the new report's values would otherwise stand in
+ * for them and the desk's correction would be undone by the next monthly
+ * upload. So each GRN's newest correction is written over its new row, and
+ * stands until someone edits it again. Onto the row the GRN's result pairs
+ * with -- so after linkResults, which decides that -- since that is the row
+ * the screens read and the one the correction was made on.
+ *
+ * While the report still has a cheque prepared for the GRN, and no longer.
+ * The corrections are for Cheque Prepared GRNs only (isChequePrepared in
+ * services/chequeEdits.js), and a save may not blank all three -- so a report
+ * that now lists the GRN with none of the three (a cheque cancelled at
+ * source) has the last word: carried over regardless, the old cheque would
+ * come back on every upload and nothing on screen could take it off again.
+ * Likewise a correction that itself leaves none of the three is not carried.
+ *
+ * By GRN number and division, as a row is replaced by: Secunderabad's
+ * correction to SE1GBMW0000780 is never carried onto HITECH City's
+ * HC1GBMW0000780.
+ *
+ * No history row is written: cheque_edits already holds the report's value and
+ * the correction, and the table's "Was …" hint goes on reading it. The
+ * clearance override above still carries by the report's cheque number, not
+ * the corrected one; that column is dormant, and left as it is.
+ */
+async function carryChequeEditsFor(client, batchId, keys) {
+  if (keys.length === 0) return 0;
+  const { rowCount } = await client.query(
+    `UPDATE vendor_ageing a
+        SET cheque_no = e.cheque_no_to,
+            chq_date = e.chq_date_to,
+            payment_doc_no = e.payment_doc_no_to
+       FROM (SELECT DISTINCT ON (grn_number_key, division_key)
+                    grn_number_key, division_key, cheque_no_to, chq_date_to, payment_doc_no_to
+               FROM cheque_edits
+              WHERE grn_number_key = ANY($2)
+              ORDER BY grn_number_key, division_key, edited_at DESC, id DESC) e
+      WHERE a.batch_id = $1
+        AND a.grn_number_key = e.grn_number_key
+        AND a.division_key = e.division_key
+        AND EXISTS (SELECT 1 FROM reconciliation_results r WHERE r.matched_ageing_id = a.id)
+        AND (COALESCE(a.cheque_no, '') <> '' OR a.chq_date IS NOT NULL
+             OR COALESCE(a.payment_doc_no, '') <> '')
+        AND (COALESCE(e.cheque_no_to, '') <> '' OR e.chq_date_to IS NOT NULL
+             OR COALESCE(e.payment_doc_no_to, '') <> '')`,
+    [batchId, keys],
+  );
+  return rowCount;
+}
+
+/**
+ * Whether an ageing row may be a GRN's, beyond carrying its number -- as SQL,
+ * over whatever columns the query in hand calls the two.
+ *
+ * The ageing report files a GRN's rows under its branch's DivisionCode, so
+ * where two branches each have a GRN of one number -- Secunderabad's and
+ * HITECH City's GBMW0000780 -- each is paired with the rows filed under its own
+ * branch: SE1GBMW0000780 with Secunderabad's, HC1GBMW0000780 with HITECH
+ * City's. The configuration screen is what says SE1 is the SECUNDERABAD of the
+ * GRN report's Location (sameBranchSql in services/branchScope.js).
+ *
+ * The configuration is only asked where it has two GRNs to tell apart. A row
+ * is a GRN's when it is filed under the GRN's own branch, OR under no branch of
+ * another GRN of that number. The second half is the rule as it was before the
+ * Location counted, and it is what a GRN with a number to itself -- nearly all
+ * of them -- goes on being paired by: the number's rows whatever division they
+ * are filed under, so a branch not configured yet, or a row filed under a
+ * different division from the one the GRN report's Location names (see
+ * branchScope for why that happens), pairs exactly as it always did.
+ *
+ * Exported for routes/results.js, whose Not Integrated in Accounts card asks
+ * whether the ageing report has a GRN by the same rule.
+ *
+ * @param divisionCode the ageing row's DivisionCode column
+ * @param grnNumber    the GRN's number key (dpr_no_key)
+ * @param unitKey      the GRN's Location key (unit_key)
+ * @param location     the GRN's Location
+ */
+export function ageingIsGrnsSql({ divisionCode, grnNumber, unitKey, location }) {
+  return `(
+    ${sameBranchSql({ divisionCode, location })}
+    OR NOT EXISTS (
+      SELECT 1 FROM grn_transactions og
+       WHERE og.dpr_no_key = ${grnNumber}
+         AND og.unit_key <> ${unitKey}
+         AND ${sameBranchSql({ divisionCode, location: 'og.location' })}
+    )
+  )`;
+}
+
+/** Of the rows ageingIsGrnsSql allows, the GRN's own branch's first. */
+const OWN_BRANCH_FIRST = sameBranchSql({ divisionCode: 'a.division_code', location: 'g.location' });
 
 /**
  * Each GRN row's verdict against the ageing row it pairs with now.
@@ -274,12 +445,17 @@ async function clearanceOverridesFor(client, keys) {
  * upload, so "first" is simply the lowest row number; the batch order ahead of
  * it only matters on a database the migration has not yet cleaned up.
  *
+ * "The GRN's rows" are the ones carrying its number that ageingIsGrnsSql lets
+ * it have, its own branch's ahead of any other.
+ *
  * `where` selects the GRN rows, as SQL over `g`, with `params` for it. Returns
- * the verdict for each, and the result it currently has, if any.
+ * the verdict for each, with the result it currently has, if any, whether the
+ * verdict would change that result, and the GRN row's number and upload.
  */
 async function verdictsFor(client, where, params) {
   const { rows } = await client.query(
-    `SELECT g.id AS grn_id, g.bill_no_key, g.bill_no, g.vendor_name_key,
+    `SELECT g.id AS grn_id, g.batch_id AS grn_batch_id, g.dpr_no_key,
+            g.bill_no_key, g.bill_no, g.vendor_name_key,
             m.id AS ageing_id, m.bill_no_key AS ageing_bill_no_key,
             m.bill_no AS ageing_bill_no, m.vendor_name_key AS ageing_vendor_name_key,
             r.id AS result_id, r.matched_ageing_id, r.status AS current_status
@@ -289,7 +465,13 @@ async function verdictsFor(client, where, params) {
            FROM vendor_ageing a
           WHERE a.grn_number_key = g.dpr_no_key
             AND g.dpr_no_key <> ''
-          ORDER BY a.batch_id DESC, a.source_row_no NULLS LAST, a.id
+            AND ${ageingIsGrnsSql({
+              divisionCode: 'a.division_code',
+              grnNumber: 'g.dpr_no_key',
+              unitKey: 'g.unit_key',
+              location: 'g.location',
+            })}
+          ORDER BY ${OWN_BRANCH_FIRST} DESC, a.batch_id DESC, a.source_row_no NULLS LAST, a.id
           LIMIT 1
        ) m ON TRUE
        LEFT JOIN LATERAL (
@@ -320,6 +502,8 @@ async function verdictsFor(client, where, params) {
     );
     return {
       grnId: row.grn_id,
+      grnBatchId: row.grn_batch_id,
+      dprNoKey: row.dpr_no_key,
       ageingId: row.ageing_id ?? null,
       resultId: row.result_id ?? null,
       changed: row.result_id == null
@@ -339,22 +523,33 @@ async function verdictsFor(client, where, params) {
  * order the two reports arrived in -- GRN report today and ageing report last
  * week, or the other way round, or both together. Whatever result those GRNs
  * had before goes, and the new one is filed under this upload.
+ *
+ * And one more kind of GRN is looked at: another Location's GRN of a number
+ * this upload's GRN report carries. Which ageing row such a GRN may have
+ * depends on which GRNs of its number are on file (ageingIsGrnsSql) -- HITECH
+ * City's GBMW0000780 arriving takes the HC1 row from a Secunderabad
+ * GBMW0000780 that had it while it was the number's only GRN. Its result is
+ * rebuilt only where that changes it, and is otherwise left exactly as it is.
  */
-async function linkResults(client, batchId, ageingKeys) {
+async function linkResults(client, batchId, ageingKeys, grnKeys) {
+  const touchedNumbers = new Set(ageingKeys);
   const verdicts = await verdictsFor(
     client,
     'g.batch_id = $1 OR g.dpr_no_key = ANY($2)',
-    [batchId, ageingKeys],
+    [batchId, [...new Set([...ageingKeys, ...grnKeys])]],
   );
-  if (verdicts.length === 0) return verdicts;
+  const rebuilt = verdicts.filter(
+    (v) => v.grnBatchId === batchId || touchedNumbers.has(v.dprNoKey) || v.changed,
+  );
+  if (rebuilt.length === 0) return rebuilt;
 
   await client.query('DELETE FROM reconciliation_results WHERE grn_transaction_id = ANY($1)', [
-    verdicts.map((v) => v.grnId),
+    rebuilt.map((v) => v.grnId),
   ]);
-  await bulkInsert(client, 'reconciliation_results', RESULT_COLUMNS, verdicts, (v) => [
+  await bulkInsert(client, 'reconciliation_results', RESULT_COLUMNS, rebuilt, (v) => [
     batchId, v.grnId, v.ageingId, v.status, v.billNoMatch, v.vendorNameMatch, v.discrepancyNotes,
   ]);
-  return verdicts;
+  return rebuilt;
 }
 
 /**
@@ -448,6 +643,7 @@ const GRN_COLUMNS = [
   'dpr_date', 'bill_date', 'bill_no', 'bill_no_key', 'dc_no', 'vendor_code', 'vendor_name',
   'vendor_name_key', 'bill_amount', 'transport_amount', 'total_amount', 'location',
   'add_amount', 'ded_amount',
+  'unit_key',
 ];
 
 // Must stay the same length and order as the value tuple in saveBatch below:
@@ -464,6 +660,7 @@ const AGEING_COLUMNS = [
   // Not the report's: carried over from the row this one replaces. See
   // clearanceOverridesFor.
   'cheque_clearance_override',
+  'division_key',
 ];
 
 /** The statement's transaction table. See schema.sql for why only this part. */
@@ -486,7 +683,7 @@ const BPAD_COLUMNS = [
   'po_number', 'po_date', 'pending_with_dept',
   'bpad_received_date', 'accounts_received_date',
   'pending_with_user', 'pend_reason',
-  'in_register',
+  'in_register', 'unit_key',
 ];
 
 const RESULT_COLUMNS = [
@@ -549,12 +746,24 @@ export function saveBatch({
 
     await lockUploadTables(client);
 
-    // GRN rows: whatever is stored for these GRN numbers goes -- taking its
-    // result with it (ON DELETE CASCADE) -- and this report's rows go in.
+    // GRN rows: whatever is stored for these GRNs goes -- taking its result
+    // with it (ON DELETE CASCADE) -- and this report's rows go in. A GRN being
+    // its number and its Location, another Location's GRN of the same number
+    // stays where it is.
     const grnToStore = lastRowPerGrn(grnRows);
-    const grnKeys = [...new Set(grnToStore.map((r) => r.dprNoKey).filter(Boolean))];
-    const { rowCount: replacedGrnRows } = grnKeys.length > 0
-      ? await client.query('DELETE FROM grn_transactions WHERE dpr_no_key = ANY($1)', [grnKeys])
+    const keyedGrns = grnToStore.filter((r) => r.dprNoKey);
+    const grnKeys = [...new Set(keyedGrns.map((r) => r.dprNoKey))];
+    const { rowCount: replacedGrnRows } = keyedGrns.length > 0
+      ? await client.query(
+          `DELETE FROM grn_transactions g
+            USING (
+              SELECT DISTINCT *
+              FROM unnest($1::text[], $2::text[]) AS t(dpr_no_key, unit_key)
+            ) k
+            WHERE g.dpr_no_key = k.dpr_no_key
+              AND g.unit_key   = k.unit_key`,
+          [keyedGrns.map((r) => r.dprNoKey), keyedGrns.map(grnUnitKey)],
+        )
       : { rowCount: 0 };
 
     await bulkInsert(client, 'grn_transactions', GRN_COLUMNS, grnToStore, (r) => [
@@ -562,6 +771,7 @@ export function saveBatch({
       r.dprDate, r.billDate, r.billNo, r.billNoKey, r.dcNo, r.vendorCode, r.vendorName,
       r.vendorNameKey, r.billAmount, r.transportAmount, r.totalAmount, r.location,
       r.addAmount, r.dedAmount,
+      grnUnitKey(r),
     ]);
 
     // Ageing rows: the same, a whole GRN at a time. The report repeats a GRN
@@ -571,13 +781,27 @@ export function saveBatch({
     // beside the cheque that has since been written. Rows whose GRN number
     // folds to nothing are never matched and never replaced.
     //
+    // "A GRN" here is the number AND the division the rows are filed under:
+    // SE1GBMW0000780 and HC1GBMW0000780 are two branches' rows, and a report
+    // carrying one leaves the other where it is.
+    //
     // A result still pointing at one of the deleted rows loses the link (ON
     // DELETE SET NULL) for a moment; linkResults below rebuilds it, since
     // every such result is for one of these GRN numbers.
-    const ageingKeys = [...new Set(ageingRows.map((r) => r.grnNumberKey).filter(Boolean))];
+    const keyedAgeing = ageingRows.filter((r) => r.grnNumberKey);
+    const ageingKeys = [...new Set(keyedAgeing.map((r) => r.grnNumberKey))];
     const overrides = await clearanceOverridesFor(client, ageingKeys);
-    const { rowCount: replacedAgeingRows } = ageingKeys.length > 0
-      ? await client.query('DELETE FROM vendor_ageing WHERE grn_number_key = ANY($1)', [ageingKeys])
+    const { rowCount: replacedAgeingRows } = keyedAgeing.length > 0
+      ? await client.query(
+          `DELETE FROM vendor_ageing a
+            USING (
+              SELECT DISTINCT *
+              FROM unnest($1::text[], $2::text[]) AS t(grn_number_key, division_key)
+            ) k
+            WHERE a.grn_number_key = k.grn_number_key
+              AND a.division_key   = k.division_key`,
+          [keyedAgeing.map((r) => r.grnNumberKey), keyedAgeing.map(ageingDivisionKey)],
+        )
       : { rowCount: 0 };
 
     await bulkInsert(client, 'vendor_ageing', AGEING_COLUMNS, ageingRows, (r) => [
@@ -588,14 +812,19 @@ export function saveBatch({
       r.indentDate, r.poDate, r.securityDate, r.grnDate, r.billToAudit,
       r.billHandOverToAcc, r.chqDate, r.chequeClearanceDate,
       r.paymentDocNo, r.chequeNo, r.balance,
-      (r.grnNumberKey && r.chequeNo && overrides.get(`${r.grnNumberKey}|${r.chequeNo}`)) || null,
+      (r.grnNumberKey && r.chequeNo &&
+        overrides.get(`${r.grnNumberKey}|${ageingDivisionKey(r)}|${r.chequeNo}`)) || null,
+      ageingDivisionKey(r),
     ]);
 
     // Then one result for every GRN either report touched. This is also what
     // pairs across uploads: a GRN report today against ageing rows uploaded
     // last week, or an ageing report today naming a GRN uploaded last week and
     // sitting PENDING since.
-    await linkResults(client, batchId, ageingKeys);
+    await linkResults(client, batchId, ageingKeys, grnKeys);
+    // Then the cheque details the Accounts desk typed over, back onto the rows
+    // the results now point at -- see carryChequeEditsFor.
+    await carryChequeEditsFor(client, batchId, ageingKeys);
 
     // Optional, and reconciled against nothing: the statement is stored as it
     // was read, for matching later by extracted_cheque_no. In first, so the
@@ -630,25 +859,22 @@ export function saveBatch({
         // Defaulted rather than required, so a row built straight off the
         // register -- which knows nothing about this flag -- is a register row.
         r.inRegister ?? true,
+        // The Location of the GRN the row was matched to -- see grnMatchKeys
+        // in routes/batches.js.
+        r.unitKey ?? '',
       ]);
     }
 
     /*
      * Last, once both files' rows are in: any GRN this upload carries that CSD
      * had rejected comes back off the queue and reads as unsent again -- see
-     * reopenRejectedFor. Both files' keys, since either naming a GRN is a new
+     * reopenRejectedFor. Both files' rows, since either naming a GRN is a new
      * statement about that bill.
      *
      * After the inserts rather than before, so that if anything above fails the
      * transaction rolls back with the rejections untouched.
      */
-    const reopenKeys = [
-      ...new Set([
-        ...grnRows.map((r) => r.dprNoKey),
-        ...ageingRows.map((r) => r.grnNumberKey),
-      ].filter(Boolean)),
-    ];
-    const reopenedRejections = await reopenRejectedFor(client, batchId, reopenKeys);
+    const reopenedRejections = await reopenRejectedFor(client, batchId, grnToStore, ageingRows);
 
     return {
       batchId,

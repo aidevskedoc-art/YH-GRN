@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api/client.js';
 import Sheet from '../components/Sheet.jsx';
 import Loading from '../components/Loading.jsx';
+import TableFrame from '../components/TableFrame.jsx';
 import { IconPencil, IconPlus, IconTrash } from '../components/icons.jsx';
 import { useConfirm } from '../components/ConfirmDialog.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
@@ -612,7 +613,8 @@ export default function PharmacyConfig() {
            and the error above says which. */
         loading && <Loading />
       ) : (
-        <div className="table-wrap table-wrap--sticky">
+        /* With the loader over it while the list is read again. See TableFrame. */
+        <TableFrame loading={loading}>
           <table className="table">
             <thead>
               <tr>
@@ -685,7 +687,7 @@ export default function PharmacyConfig() {
               ))}
             </tbody>
           </table>
-        </div>
+        </TableFrame>
       )}
 
       {form && (

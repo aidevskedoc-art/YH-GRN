@@ -179,13 +179,15 @@ const BRANCH_ACCOUNT_NO = branchAccountNo({
  * LATERAL with LIMIT 1, so a GRN rejected and reopened several times
  * contributes one row rather than one per rejection. ON TRUE keeps it a LEFT
  * join, so every dispatch comes back exactly once either way -- which matters,
- * because the queue's own counts are taken over this same select.
+ * because the queue's own counts are taken over this same select. By the
+ * GRN's number and Location, so another branch's GRN of the same number lends
+ * this one no history.
  */
 const PRIOR_REJECTION_JOIN = `
   LEFT JOIN LATERAL (
     SELECT h.reject_remarks, h.rejected_at, h.superseded_at
     FROM csd_rejection_history h
-    WHERE h.dpr_no_key = c.dpr_no_key
+    WHERE h.dpr_no_key = c.dpr_no_key AND h.unit_key = c.unit_key
     ORDER BY h.superseded_at DESC, h.id DESC
     LIMIT 1
   ) pr ON TRUE`;
@@ -354,10 +356,10 @@ export function toText(value) {
 const BRANCH_SCOPE = branchScope({ divisionCode: 'c.division_code', location: 'c.location' });
 
 /**
- * The Location dropdown, read off the same two snapshot columns. It behaves
- * like the search box rather than like the stage filter: the cards count inside
- * it, because a location is what the queue is being looked at through, where a
- * stage is what the cards are for choosing.
+ * The Location picker -- one branch or several -- read off the same two
+ * snapshot columns. It behaves like the search box rather than like the stage
+ * filter: the cards count inside it, because a location is what the queue is
+ * being looked at through, where a stage is what the cards are for choosing.
  */
 const LOCATION_FILTER = branchPick({ divisionCode: 'c.division_code', location: 'c.location' });
 
@@ -598,7 +600,10 @@ csdRouter.get(
  * rather than failing -- pressing the button twice, or sending the same GRN
  * again from a newer upload, is a re-send, not an error. The unique key is
  * derived here with the same normKey the reconciliation matches on, so
- * "236/25-26" and "236 25 26" are one GRN in the queue as well.
+ * "236/25-26" and "236 25 26" are one GRN in the queue as well -- the number,
+ * and the row's Location beside it: a GRN is both (see "What a GRN is known
+ * by" in services/ingest.js), so Secunderabad's GBMW0000780 and HITECH City's
+ * are two handovers.
  */
 csdRouter.post(
   '/',
@@ -623,6 +628,7 @@ csdRouter.post(
       return res.status(400).json({ error: 'Only GRNs found in the ageing report can go to CSD.' });
     }
 
+    const location = toText(body.location);
     const values = [
       key,
       dprNo,
@@ -632,7 +638,7 @@ csdRouter.post(
       toDate(body.billDate),
       toText(body.vendorCode),
       toText(body.vendorName),
-      toText(body.location),
+      location,
       toText(body.ageingGrnNo),
       toNumber(body.netAmt),
       toNumber(body.adjPurReturn),
@@ -646,6 +652,7 @@ csdRouter.post(
       toText(body.discrepancyNotes),
       Number.isInteger(Number(body.batchId)) && Number(body.batchId) > 0 ? Number(body.batchId) : null,
       req.user.id,
+      normKey(location),
     ];
 
     const { rows } = await query(
@@ -653,9 +660,9 @@ csdRouter.post(
          (dpr_no_key, dpr_no, division_code, dpr_date, bill_no, bill_date,
           vendor_code, vendor_name, location, ageing_grn_no, net_amt,
           adj_pur_return, adjusted_jv, tds_jv, payable_amount, cheque_no,
-          chq_date, payment_doc_no, status, discrepancy_notes, batch_id, sent_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
-       ON CONFLICT (dpr_no_key) DO UPDATE SET
+          chq_date, payment_doc_no, status, discrepancy_notes, batch_id, sent_by, unit_key)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+       ON CONFLICT (dpr_no_key, unit_key) DO UPDATE SET
          dpr_no = EXCLUDED.dpr_no,
          division_code = EXCLUDED.division_code,
          dpr_date = EXCLUDED.dpr_date,

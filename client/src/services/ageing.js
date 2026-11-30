@@ -13,6 +13,10 @@
  *  - grnStoreAgeDays: the Pending GRNs at GRN Store view's Age from GRN Date,
  *    from the GRN date to the "as of" date -- those GRNs have reached no desk
  *    at all.
+ *  - notIntegratedAgeDays: the Ageing of the Not Integrated in Accounts
+ *    card's bills, on the BPAD view, from the date Accounts received the bill
+ *    to the "as of" date -- the Vendor Ageing report has not picked them up,
+ *    so they are still waiting.
  *
  * Worked out here, in the browser, rather than on the server, because that date
  * is the reader's: changing it redraws the column at once, and the table and
@@ -21,9 +25,9 @@
  * Every figure shown comes from here. But when a column's header is pressed to
  * sort by it, the server repeats its rule in SQL, to the same date, so the
  * order covers every page rather than the one on screen (RESULT_AGE_SQL,
- * accountsAgeingSql and bpadAgeingSql in server/src/routes/results.js). A
- * change to a rule below has to be made there too, or the sorted column runs
- * out of order with nothing failing.
+ * BPAD_AGE_SQL, accountsAgeingSql and bpadAgeingSql in
+ * server/src/routes/results.js). A change to a rule below has to be made there
+ * too, or the sorted column runs out of order with nothing failing.
  */
 
 /** Today as the yyyy-MM-dd a date input holds -- the browser's own day. */
@@ -56,6 +60,17 @@ function daysBetween(from, to) {
  */
 export function ageingDays(row, asOf) {
   return daysBetween(row?.billHandoverToAcc, row?.chqDate || asOf);
+}
+
+/**
+ * A cheque's age in days: from its Cheque Date (ChqDate) to `asOf`, the
+ * "Ageing as of" date -- what the Status column's Stale reads (chequeClearance
+ * in services/cheque.js). Null with no cheque date to count from. Negative
+ * where the "as of" date is before the cheque. Display only: nothing sorts by
+ * it, so it has no SQL twin.
+ */
+export function chequeAgeDays(chqDate, asOf) {
+  return daysBetween(chqDate, asOf);
 }
 
 /** The BPAD register's desk a row is pending with, as the rule below matches it. */
@@ -113,11 +128,31 @@ export function grnStoreAgeDays(row, asOf) {
 }
 
 /**
+ * A Not Integrated in Accounts bill's Ageing in days: from its Accounts
+ * Received Date to `asOf`, the "Age as of" date -- or null with no Accounts
+ * Received Date to count from.
+ *
+ * The BPAD view's last column while that card is pressed, in place of Age from
+ * GRN Date. Those bills are all at Accounts, where Age from GRN Date stops at
+ * the day they arrived; what is read off them instead is how long they have
+ * waited since, with the Vendor Ageing report still not listing them -- so,
+ * like a bill still at Stores, they count to the date picked. Negative where
+ * that date is before the day Accounts received the bill.
+ *
+ * Repeated in SQL for the sort as BPAD_AGE_SQL.notIntegratedAge in
+ * routes/results.js and BPAD_ROW_AGE_SQL.notIntegratedAge in
+ * routes/phResults.js; keep the three in step.
+ */
+export function notIntegratedAgeDays(row, asOf) {
+  return daysBetween(row?.accountsReceivedDate, asOf);
+}
+
+/**
  * What pressing an ageing column's header does to the table's sort --
  * `{ key, dir }`, or null for the table's usual order. `key` names the column
- * the way the server takes it ('ageing', 'bpadAge', 'storeAge'; see
- * ageSortParam in routes/results.js), so the server orders every page by it,
- * to the "as of" date the column counts to.
+ * the way the server takes it ('ageing', 'bpadAge', 'storeAge',
+ * 'notIntegratedAge'; see ageSortParam in routes/results.js), so the server
+ * orders every page by it, to the "as of" date the column counts to.
  *
  * Oldest first on the first press -- the bills that have waited longest are
  * what an ageing column is read for -- then newest first, then back to the

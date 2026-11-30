@@ -21,6 +21,8 @@ import { exportLogs } from '../services/exporter.js';
 import { singlePress } from '../services/press.js';
 import PageSizeSelect, { usePageSize } from '../components/PageSize.jsx';
 import Loading from '../components/Loading.jsx';
+import TableFrame from '../components/TableFrame.jsx';
+import ExportMenu, { keyedSheets, pickedItems } from '../components/ExportMenu.jsx';
 
 /** Matches the other screens' search boxes. */
 const SEARCH_DELAY_MS = 300;
@@ -92,9 +94,14 @@ function formatStamp(value) {
   })}`;
 }
 
-/** "chequeNo" -> "Cheque no". */
+/**
+ * "chequeNo" -> "Cheque no". A key that is a name already -- a Vendor Master
+ * column such as "PAN_NO", or a label such as "Supply Type" -- stays as written.
+ */
 function fieldLabel(key) {
-  const words = String(key).replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
+  const text = String(key);
+  if (/[\s_]/.test(text) || text === text.toUpperCase()) return text;
+  const words = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
@@ -255,17 +262,70 @@ export default function Logs() {
     setPage(1);
   }
 
-  async function handleExport() {
+  const categories = data?.categories ?? [];
+  const categoryLabel = Object.fromEntries(categories.map((c) => [c.key, c.label]));
+  const anyFilter = Boolean(q || category || userId || from || to || deleted);
+
+  /**
+   * Export Excel's list (components/ExportMenu.jsx): the log's cards as
+   * sheets -- every entry, the deletions, each category -- with the counts
+   * the cards carry, which are taken over the same filters a sheet is: the
+   * search, the person and the dates, and not the category or Deleted. The
+   * card or cards pressed on screen are ticked when the list opens (every
+   * entry, when none is), so Download alone hands back what is showing.
+   *
+   * Deleted pressed together with a category shows the two at once -- that
+   * category's deletions -- which neither card's own sheet is: Deleted is every
+   * category's, the category every entry of it. So that pair gets a sheet of
+   * its own at the head of the list, counted as the table is, and it alone is
+   * ticked.
+   */
+  const entriesHint = (n) => (data ? `${(n ?? 0).toLocaleString('en-IN')} entr${n === 1 ? 'y' : 'ies'}` : undefined);
+  const both = Boolean(category && deleted);
+  const exportOptions = keyedSheets(
+    [
+      ...(both
+        ? [{ label: `Deleted ${categoryLabel[category] ?? category}`, category, deleted: true, n: data?.total, shown: true }]
+        : []),
+      { label: 'All entries', category: '', deleted: false, n: data?.counts?.all },
+      { label: 'Deleted', category: '', deleted: true, n: data?.counts?.deleted },
+      ...categories.map((c) => ({ label: c.label, category: c.key, deleted: false, n: data?.counts?.categories?.[c.key] })),
+    ],
+    (sheet) => sheet.label,
+    (sheet) => entriesHint(sheet.n),
+  );
+  const shownKeys = exportOptions
+    .filter(({ item }) => {
+      if (both) return item.shown;
+      if (category || deleted) return (deleted && item.deleted) || (category && item.category === category);
+      return !item.category && !item.deleted;
+    })
+    .map((option) => option.key);
+
+  /**
+   * The sheets ticked in Export Excel's list, as one workbook. Says which
+   * sheets stopped at the server's cap, if any did.
+   */
+  async function handleExport(keys) {
+    const chosen = pickedItems(exportOptions, keys);
+    if (chosen.length === 0) return;
     setExporting(true);
     setError('');
     setNotice('');
     try {
-      const result = await exportLogs(filters, describeDetails, { pharmacy: source.key === PHARMACY });
-      if (result.truncated) {
+      const result = await exportLogs(filters, describeDetails, {
+        pharmacy: source.key === PHARMACY,
+        sheets: chosen.map(({ label, category: key, deleted: onlyDeleted }) => ({ label, category: key, deleted: onlyDeleted })),
+      });
+      const short = result.sheets.filter((s) => s.truncated);
+      if (short.length > 0) {
         setNotice(
-          `The file holds the newest ${result.count.toLocaleString('en-IN')} of ${result.total.toLocaleString(
-            'en-IN',
-          )} matching entries. Narrow the dates to export the rest.`,
+          `${short
+            .map(
+              (s) =>
+                `${s.label} holds the newest ${s.count.toLocaleString('en-IN')} of ${s.total.toLocaleString('en-IN')} matching entries`,
+            )
+            .join('; ')}. Narrow the dates to export the rest.`,
         );
       }
     } catch (err) {
@@ -274,10 +334,6 @@ export default function Logs() {
       setExporting(false);
     }
   }
-
-  const categories = data?.categories ?? [];
-  const categoryLabel = Object.fromEntries(categories.map((c) => [c.key, c.label]));
-  const anyFilter = Boolean(q || category || userId || from || to || deleted);
 
   return (
     <>
@@ -313,9 +369,16 @@ export default function Logs() {
           <button className="ghost" type="button" onClick={load} disabled={loading}>
             {loading ? 'Refreshing…' : 'Refresh'}
           </button>
-          <button className="ghost" type="button" onClick={handleExport} disabled={exporting || !data?.total}>
-            {exporting ? 'Preparing…' : 'Export Excel'}
-          </button>
+          {/* The log's sheets to tick -- every entry, the deletions, each
+              category -- and a workbook of the ticked ones; see handleExport. */}
+          <ExportMenu
+            sheets={exportOptions}
+            defaultKeys={shownKeys}
+            onExport={handleExport}
+            busy={exporting}
+            disabled={!data?.counts?.all}
+            title="Choose which of the log's sheets to download as Excel — every entry, the deletions, and a sheet per category"
+          />
         </div>
       </div>
 
@@ -451,7 +514,9 @@ export default function Logs() {
       ) : (
         data && (
           <>
-            <div className="table-wrap table-wrap--sticky">
+            {/* With the loader over it while the next entries are on their
+                way -- a card, a filter, a page or Refresh. See TableFrame. */}
+            <TableFrame loading={loading}>
               <table className="table log-table">
                 <thead>
                   <tr>
@@ -498,7 +563,7 @@ export default function Logs() {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableFrame>
 
             <div className="pager">
               <span className="pager__info">

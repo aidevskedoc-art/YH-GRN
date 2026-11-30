@@ -1,14 +1,24 @@
 import { useId, useState } from 'react';
 import { api } from '../api/client.js';
-import { IconCheck, IconSend, IconSortBoth, IconSortDown, IconSortUp, IconTrash, IconUndo } from './icons.jsx';
+import { IconCheck, IconPencil, IconSend, IconSortBoth, IconSortDown, IconSortUp, IconTrash, IconUndo } from './icons.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import Sheet from './Sheet.jsx';
-import { chequePrepared } from '../services/cheque.js';
+import TableFrame from './TableFrame.jsx';
+import { chequeClearance, chequePrepared, STALE_CHEQUE_DAYS } from '../services/cheque.js';
 import { awaitsAccounts } from '../services/csdSteps.js';
-import { ageingDays, asBpadAgeRow, bpadAgeDays, bpadDesk, grnStoreAgeDays, todayIso } from '../services/ageing.js';
+import {
+  ageingDays,
+  asBpadAgeRow,
+  bpadAgeDays,
+  bpadDesk,
+  chequeAgeDays,
+  grnStoreAgeDays,
+  notIntegratedAgeDays,
+  todayIso,
+} from '../services/ageing.js';
 import { useConfirm } from './ConfirmDialog.jsx';
 import VendorCells, { VENDOR_CELL_COUNT } from './VendorCells.jsx';
-import { ACCOUNTS_CHEQUE_VIEW, ACCOUNTS_GRN_VIEW, canHandToCsd } from '../services/resultsViews.js';
+import { ACCOUNTS_CHEQUE_VIEW, ACCOUNTS_GRN_VIEW, canHandToCsd, grnKeyOf } from '../services/resultsViews.js';
 
 const currency = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -245,6 +255,91 @@ export function PriorRejection({ prior }) {
 }
 
 /**
+ * The three cheque fields a row carries off the ageing report, and which key
+ * of a cheque_edits entry holds the value each was changed TO -- the entry's
+ * own `chequeNo`, `chqDate` and `paymentDocNo` are the values before that
+ * edit. See ChequeHistoryHint and ChequeDetailsDialog, which both read them.
+ */
+const CHEQUE_EDIT_TO = {
+  chequeNo: 'toChequeNo',
+  chqDate: 'toChqDate',
+  paymentDocNo: 'toPaymentDocNo',
+};
+
+/** How the three are headed -- on the table, and in the dialog that edits them. */
+const CHEQUE_FIELD_LABELS = {
+  chequeNo: 'Cheque No',
+  chqDate: 'Cheque Date',
+  paymentDocNo: 'PaymentDocNo',
+};
+
+/**
+ * A cheque field's value with its blanks read alike: the report leaves a
+ * column null, the server sends null, a cleared input holds '', and all three
+ * mean the same thing here -- no value.
+ */
+function chequeValue(value) {
+  return value === null || value === undefined ? '' : String(value);
+}
+
+/**
+ * The value as it reads to a person: the word blank for an empty one, since a
+ * line that says nothing says nothing; dd-MM-yyyy for a date, as the table
+ * shows it.
+ */
+function chequeText(value, date) {
+  return value === '' ? 'blank' : date ? formatDate(value) : value;
+}
+
+/**
+ * The earlier-values line the Accounts desk asked for: after a change the old
+ * details stay visible beneath the new ones -- "Was 004512" under the cheque
+ * number somebody typed over it -- rather than being overwritten and gone.
+ *
+ * `edits` is the row's cheque history off the server (cheque_edits, newest
+ * first), each entry carrying the three values before that edit and the three
+ * after it; `field` is which of the three this cell shows, and `current` what
+ * it shows now. The rule: walk the edits newest first; skip an edit that did
+ * not touch this field (its before and after agree, since every save writes a
+ * snapshot of all three); skip a before-value that is the cell's current value,
+ * or one already listed -- a number changed and changed back is worth saying
+ * once, not three times. What is left is every value the field has held and
+ * no longer does, most recent first. Who made the change and when is in the
+ * tooltip; the line itself is only the value, since that is what gets
+ * compared against the report.
+ *
+ * Nothing at all with no history, which is most rows: the line is for the
+ * ones somebody has corrected. The Cheque view's rows and the exports carry
+ * no history, so they draw nothing here either.
+ */
+export function ChequeHistoryHint({ edits, field, current, date = false }) {
+  if (!edits || edits.length === 0) return null;
+  const toKey = CHEQUE_EDIT_TO[field];
+  const seen = new Set([chequeValue(current)]);
+  const earlier = [];
+  for (const edit of edits) {
+    const before = chequeValue(edit[field]);
+    if (before === chequeValue(edit[toKey]) || seen.has(before)) continue;
+    seen.add(before);
+    earlier.push({ value: before, edit });
+  }
+  if (earlier.length === 0) return null;
+  return (
+    <>
+      {earlier.map(({ value, edit }) => (
+        <div
+          key={value}
+          className="table__sub"
+          title={`Changed by ${edit.editedBy || 'someone'} on ${formatStamp(edit.editedAt)}`}
+        >
+          Was {chequeText(value, date)}
+        </div>
+      ))}
+    </>
+  );
+}
+
+/**
  * A row's status: whether the cheque cleared, and where it has been sent.
  *
  * Cheque cleared leads when there is a clearance date. A cleared cheque means
@@ -252,9 +347,15 @@ export function PriorRejection({ prior }) {
  * to -- and on the great majority of rows, which were never sent to CSD, it is
  * the only thing this column has to say.
  *
- * The CSD stage is not dropped for it, though. A GRN can be paid and still be
- * sitting with CSD, so when it is both, the stage follows underneath rather
- * than being replaced by the cheque.
+ * Short of that, the two ways a cheque can be in trouble with the bank lead
+ * instead (chequeClearance in services/cheque.js): Stale, a cheque more than
+ * 90 days past its Cheque Date as of the "Ageing as of" date and still not
+ * cleared; and Uncleared, a cheque Accounts have sent on -- to the bank, the
+ * vendor, a courier -- that the bank statements do not show paid yet.
+ *
+ * The CSD stage is not dropped for any of them, though. A GRN can be paid and
+ * still be sitting with CSD, so when it is both, the stage follows underneath
+ * rather than being replaced by the cheque.
  *
  * `stage` is null for the moment between the send resolving and the reload
  * landing -- the row on screen is still the one the server sent before it knew
@@ -270,13 +371,18 @@ export function PriorRejection({ prior }) {
  * Negative where the cheque is dated before the handover -- an advance, cut
  * before the bill reached Accounts. A dash only with no handover date to count
  * from.
+ *
+ * Exported for Pharmacy Results, whose Accounts rows carry the BPAD bill
+ * status's Accounts Received Date as billHandoverToAcc (their Vendor Age
+ * report has no BillHandOverToAcc) -- `fromName` is what the dash's tooltip
+ * calls the date that is missing.
  */
-function AgeingDays({ row, asOf }) {
+export function AgeingDays({ row, asOf, fromName = 'BillHandOverToAcc' }) {
   const days = ageingDays(row, asOf);
   const handedOver = formatDate(row.billHandoverToAcc);
   if (days === null) {
     return (
-      <span className="table__miss" title="No BillHandOverToAcc date to count from">
+      <span className="table__miss" title={`No ${fromName} date to count from`}>
         &mdash;
       </span>
     );
@@ -417,13 +523,48 @@ export function bpadAgeHeaderTitle(asOf) {
   );
 }
 
+/**
+ * The Not Integrated in Accounts bills' Ageing cell, on the BPAD view while
+ * that card is pressed -- see notIntegratedAgeDays in services/ageing.js.
+ * Every row counts from the day Accounts received the bill to `asOf`, the "Age
+ * as of" date in the toolbar. The dates it counts between are in the tooltip,
+ * as on Age from GRN Date.
+ */
+export function NotIntegratedAgeDays({ row, asOf }) {
+  const days = notIntegratedAgeDays(row, asOf);
+  if (days === null) {
+    return (
+      <span className="table__miss" title="No Accounts Received Date to count from">
+        &mdash;
+      </span>
+    );
+  }
+  const to = asOf === todayIso() ? 'today' : formatDate(asOf);
+  return (
+    <span title={`Accounts received it ${formatDate(row.accountsReceivedDate)}, not in the Vendor Ageing report — days to ${to}`}>
+      {days.toLocaleString('en-IN')}
+    </span>
+  );
+}
+
+/** That column's header tooltip: what it counts, with the date written out. */
+export function notIntegratedAgeHeaderTitle(asOf) {
+  return `Days from Accounts Received Date to ${formatDate(asOf)} (the Age as of date) — at Accounts in BPAD, and not yet in the Vendor Ageing report`;
+}
+
 // Exported, with AccountsStagePicker below, for Pharmacy Results: its rows
 // carry these same fields off the pharmacies' own queue, and the Status and
 // Action cells have to read exactly as they do here.
 //
 // `stepsOn` is the CSD steps switch the row was answered under (see
 // services/csdSteps.js), on unless said.
-export function RowStatus({ sent, stage, accountsStage, forwardedTo, forwardedRoute, forwardedName, forwardedMobile, forwardedDate, forwardedCourierName, forwardedDocketNo, forwardedRemarks, rejectRemarks, priorRejection, filed, clearedOn, stepsOn = true }) {
+//
+// `chqDate` and `asOf` decide Stale: the cheque's date, and the "Ageing as of"
+// date it is counted to -- today unless the page has one picked. `chequeStatus`
+// is the bank statement's last word on the cheque (RETURNED when it came back),
+// said in the tooltip. `cashPayment` marks a pharmacy cash bill, which has no
+// cheque to clear. See chequeClearance in services/cheque.js.
+export function RowStatus({ sent, stage, accountsStage, forwardedTo, forwardedRoute, forwardedName, forwardedMobile, forwardedDate, forwardedCourierName, forwardedDocketNo, forwardedRemarks, rejectRemarks, priorRejection, filed, clearedOn, chqDate = null, asOf = todayIso(), chequeStatus = null, cashPayment = false, stepsOn = true }) {
   // Only where there is no current one -- see PriorRejection.
   const prior = !rejectRemarks && priorRejection ? priorRejection : null;
   // With the CSD steps switched off there are no stages of CSD's left to
@@ -473,6 +614,36 @@ export function RowStatus({ sent, stage, accountsStage, forwardedTo, forwardedRo
           Cheque cleared
         </span>
         {destination && <div className="table__sub">{destination.label}</div>}
+        {prior && <PriorRejection prior={prior} />}
+      </>
+    );
+  }
+
+  // Not cleared: Stale or Uncleared, where either applies -- the pill leads,
+  // with where the GRN has got to underneath, as under Cheque cleared above.
+  // Forwarded is what the destination says it is: Accounts' own send-on, which
+  // only follows a hand-back (or, with the CSD steps off, a direct receive).
+  const forwarded = Boolean(sent && stage === 'MOVED_TO_ACCOUNTS' && forwardedTo);
+  const clearance = chequeClearance({ clearedOn, chqDate, forwarded, cashPayment }, asOf);
+  if (clearance === 'STALE' || clearance === 'UNCLEARED') {
+    const returned = chequeStatus === 'RETURNED' ? ' The bank statement shows it returned.' : '';
+    const days = chequeAgeDays(chqDate, asOf);
+    const asOfText = asOf === todayIso() ? 'today' : `${formatDate(asOf)}, the Ageing as of date`;
+    const title =
+      clearance === 'STALE'
+        ? `Cheque dated ${formatDate(chqDate)}: ${days.toLocaleString('en-IN')} days to ${asOfText} — more than ${STALE_CHEQUE_DAYS} — and the bank statements on file do not show it cleared.${returned}`
+        : `${destination?.label || 'Sent on'}, and the bank statements on file do not show the cheque cleared yet.${returned}`;
+    return (
+      <>
+        <span className={`pill ${clearance === 'STALE' ? 'pill--rejected' : 'pill--queued'}`} title={title}>
+          {clearance === 'STALE' ? 'Stale' : 'Uncleared'}
+        </span>
+        {destination && (
+          <div className="table__sub" title={forwardHint || undefined}>
+            {destination.label}
+          </div>
+        )}
+        {rejectRemarks && <Remark text={rejectRemarks} />}
         {prior && <PriorRejection prior={prior} />}
       </>
     );
@@ -989,6 +1160,197 @@ export function ForwardDetailsDialog({ subject, to, busy, error, onSubmit, onClo
 }
 
 /**
+ * One line per field an edit actually changed -- "Cheque No: 004512 → 004521"
+ * -- for the dialog's Earlier values list. A field the edit left alone is not
+ * a line: the server writes a snapshot of all three either way, so it is read
+ * back here as before-against-after rather than taken as a change.
+ */
+function chequeEditLines(edit) {
+  return Object.keys(CHEQUE_FIELD_LABELS).flatMap((field) => {
+    const before = chequeValue(edit[field]);
+    const after = chequeValue(edit[CHEQUE_EDIT_TO[field]]);
+    if (before === after) return [];
+    const date = field === 'chqDate';
+    return [
+      {
+        field,
+        text: `${CHEQUE_FIELD_LABELS[field]}: ${chequeText(before, date)} → ${chequeText(after, date)}`,
+      },
+    ];
+  });
+}
+
+/**
+ * Edit cheque details: Cheque No, Cheque Date and PaymentDocNo, typed over by
+ * whoever holds the Edit cheque details tick box (accounts-cheque-edit in
+ * config/screens.js on the server, and its Ph- twin), opened from the pencil
+ * in the Cheque No cell.
+ *
+ * A dialog rather than three cells edited in place. The three sit well out to
+ * the right of a wide table that is scrolled sideways to reach them, and a
+ * cheque is one fact told in three parts -- the number, the day, the payment
+ * it belongs to -- which are corrected together more often than apart. One
+ * panel holds the three with their earlier values under them, so what the
+ * report said is in view while it is being typed over, which a cell being
+ * edited in the row could not show.
+ *
+ * Only the fields that changed are sent. The server records exactly what was
+ * changed -- the history row and the activity log both say "Cheque no: a → b"
+ * -- so a field left as it was must not travel and be written up as an edit
+ * that did nothing. Nothing changed, nothing to save: the button stays off.
+ * An emptied field is sent as an empty string, which the server reads as
+ * "blank it" -- but not all three at once: the dialog is opened only on a GRN
+ * whose cheque is prepared, and one with none of the three is no longer that,
+ * so the button stays off for that too (allBlank), as the server refuses it.
+ *
+ * `save` is the API call -- api.updateChequeDetails for the hospitals,
+ * api.phUpdateChequeDetails for the pharmacies, which is the one thing that
+ * differs between the two screens. `onSaved` is called once it has resolved;
+ * the dialog does not close itself, the parent clears the row and reloads.
+ * `row` is the GRN as the table has it, read for its ageingId, its current
+ * three values and its history. Its own busy and error, as the forward form
+ * has: a refusal has to stay on the dialog where the fields are.
+ */
+export function ChequeDetailsDialog({ row, save, onSaved, onClose, keepChequeNo = false }) {
+  const [chequeNo, setChequeNo] = useState(chequeValue(row.chequeNo));
+  const [chqDate, setChqDate] = useState(chequeValue(row.chqDate));
+  const [paymentDocNo, setPaymentDocNo] = useState(chequeValue(row.paymentDocNo));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  // The fields that differ from the row's, trimmed, with the row's blanks read
+  // as the empty string -- what Save sends, and whether it is offered at all.
+  const draft = { chequeNo, chqDate, paymentDocNo };
+  const changed = {};
+  for (const field of Object.keys(CHEQUE_FIELD_LABELS)) {
+    const next = draft[field].trim();
+    if (next !== chequeValue(row[field])) changed[field] = next;
+  }
+  const dirty = Object.keys(changed).length > 0;
+  // All three cleared: not offered. The dialog is for a cheque that is
+  // prepared, and a GRN with none of the three is no longer that -- the
+  // server refuses such a save too (isChequePrepared in
+  // services/chequeEdits.js).
+  const allBlank = !chequeNo.trim() && !chqDate.trim() && !paymentDocNo.trim();
+  // A pharmacy cash purchase keeps its Cheque No (`keepChequeNo`, which the
+  // pharmacy page passes): without one the bill is a Cash Payment rather than
+  // Cheque Prepared, and the server refuses that save as well
+  // (routes/phAgeing.js).
+  const chequeNoNeeded = keepChequeNo && !chequeNo.trim();
+  const blocked = allBlank || chequeNoNeeded;
+
+  async function submit(e) {
+    e.preventDefault();
+    if (!dirty || busy || blocked) return;
+    setBusy(true);
+    setError('');
+    try {
+      await save(row.ageingId, changed);
+      // Not un-busied on success: the parent takes the dialog down in onSaved,
+      // and a Save that lit up again for a frame first would invite a second
+      // press.
+      onSaved();
+    } catch (err) {
+      setError(err.message);
+      setBusy(false);
+    }
+  }
+
+  const history = row.chequeEdits || [];
+
+  return (
+    <Sheet label={`Edit cheque details for GRN ${row.dprNo}`} narrow onClose={busy ? () => {} : onClose}>
+      <form className="sheet__form" onSubmit={submit}>
+        <div className="sheet__head">
+          <h2>Edit cheque details</h2>
+          <p className="sheet__lead">
+            GRN {row.dprNo}
+            {row.vendorName ? ` · ${row.vendorName}` : ''}
+          </p>
+        </div>
+
+        <div className="sheet__body">
+          {error && <div className="alert alert--error">{error}</div>}
+
+          <label className="field">
+            <span className="field__label">Cheque No</span>
+            <input
+              className="field__input"
+              value={chequeNo}
+              onChange={(e) => setChequeNo(e.target.value)}
+              maxLength={50}
+              autoComplete="off"
+            />
+          </label>
+
+          <label className="field">
+            <span className="field__label">Cheque Date</span>
+            <input
+              className="field__input"
+              type="date"
+              lang="en-GB"
+              value={chqDate}
+              onChange={(e) => setChqDate(e.target.value)}
+            />
+          </label>
+
+          <label className="field">
+            <span className="field__label">PaymentDocNo</span>
+            <input
+              className="field__input"
+              value={paymentDocNo}
+              onChange={(e) => setPaymentDocNo(e.target.value)}
+              maxLength={120}
+              autoComplete="off"
+            />
+            {/* Blanking one field is a real answer -- a payment reference
+                keyed against the wrong cheque comes off by clearing it -- so it
+                is said, since an empty field usually reads as "not filled in
+                yet". Blanking all three is not: see allBlank. */}
+            <span className="field__hint">
+              Clear a field to blank it, but leave at least one of the three filled in.
+              {keepChequeNo && ' This is a cash purchase: keep the Cheque No filled in.'} The values you
+              replace stay shown beneath the new ones as &ldquo;Was &hellip;&rdquo;.
+            </span>
+          </label>
+
+          {/* What the three have been changed from before, newest first -- the
+              same history the table's "Was …" lines are read from, laid out in
+              full here with who made each change and when, since this is where
+              somebody deciding whether to change it again will look. */}
+          {history.length > 0 && (
+            <div className="field">
+              <span className="field__label">Earlier values</span>
+              <ul className="cheque-history">
+                {history.map((edit, i) => (
+                  <li key={`${edit.editedAt}:${i}`}>
+                    <div className="table__sub">
+                      {formatStamp(edit.editedAt)} &middot; {edit.editedBy || 'someone'}
+                    </div>
+                    {chequeEditLines(edit).map((line) => (
+                      <div key={line.field}>{line.text}</div>
+                    ))}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+
+        <div className="sheet__foot">
+          <button type="button" className="ghost" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button type="submit" className="primary" disabled={busy || !dirty || blocked}>
+            {busy ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+      </form>
+    </Sheet>
+  );
+}
+
+/**
  * The results grid, in one of two layouts.
  *
  * Pending rows have no ageing entry, so every ageing column would be blank:
@@ -998,15 +1360,24 @@ export function ForwardDetailsDialog({ subject, to, busy, error, onSubmit, onClo
  * Remarks column marking the Accounts bills that are Not Integrated.
  *
  * Valid GRNs is the accounts-side view, and it is the ageing report's own
- * figures throughout: Division (DivisionCode) in place of the GRN report's
- * Warehouse, and NetAmt through PayableAmount in place of its Total Amount, so
- * no column on that tab is the stores' number. The handover date is dropped --
- * the whole tab is "already handed over", and Turnaround is where that date is
- * read.
+ * figures throughout -- NetAmt through PayableAmount in place of the GRN
+ * report's Total Amount, so no money column on that tab is the stores' number
+ * -- bar one: the GRN report's Warehouse leads every layout, the store the
+ * goods came into being how Accounts tell one desk's bills from another's. On
+ * the Cheque view it is every warehouse the cheque's bills came from (see
+ * chequeRows in routes/results.js). The handover date comes across
+ * once, as BillHandOverToAcc right before the Ageing that counts from it, so
+ * the figure can be checked on its own row -- the export carries it in the
+ * same place (AGEING_COLUMNS in services/exporter.js).
  *
  * Cheque No comes off the ageing report too, at the end of the money columns:
  * it is the answer to "has this actually been paid, and by which cheque", which
  * is the next question after PayableAmount. It is blank on a bill not yet paid.
+ * On the Accounts GRN view it, Cheque Date and PaymentDocNo can be typed over
+ * on a GRN whose cheque is prepared, by whoever holds Edit cheque details
+ * (`chequeEdit`, and ChequeDetailsDialog), and the values replaced stay beneath
+ * the new ones as "Was …" -- see ChequeHistoryHint. The Cheque Not Prepared
+ * section leaves the three off (`chequeColumns`).
  *
  * The rows that reached accounts with a differing bill number are counted
  * here like any other, and are not marked out.
@@ -1055,18 +1426,38 @@ export default function ResultsTable({
   // (see awaitsAccounts), with its Take back beneath while it can still be
   // recalled, and an administrator's Delete where it cannot.
   csdSteps = true,
+  // Whether this account may type over Cheque No, Cheque Date and PaymentDocNo
+  // -- the page passes can('accounts-cheque-edit') -- which draws the pencil in
+  // the Cheque No cell that opens ChequeDetailsDialog, on the rows whose cheque
+  // is prepared (the Cheque Prepared card's rows) and no others. Off, the three
+  // columns still show, "Was …" lines and all: it is the account that cannot
+  // edit, not the row.
+  chequeEdit = false,
+  // Whether the GRN layout carries the cheque's three own columns -- Cheque
+  // No, Cheque Date, PaymentDocNo. Off on the Cheque Not Prepared section,
+  // where they would be blank on every row and nothing is edited.
+  chequeColumns = true,
+  // Called after a save, so the page reloads its rows and cards: the Ageing
+  // column, the cheque groups and the Cheque Prepared / Not Prepared counts
+  // all read the values that were just changed.
+  onChequeEdited,
+  // Whether the page is asking for these rows again -- a filter, card, page or
+  // sort changed -- with these still on screen until the answer lands. The
+  // table says so over itself; see TableFrame.
+  loading = false,
 }) {
   const { can, isAdmin } = useAuth();
 
   // Three layouts out of two questions: which report's columns does this tab
   // carry?
   //
-  // `showGrnSide` is the stores' side -- Warehouse and Total Amount. Pending
-  // has nothing else (bar the BPAD register's four columns, where `showBpad`
-  // adds them), and Valid GRNS deliberately drops them, so that no
-  // column on the accounts tab is the stores' number. Total GRNS keeps them,
-  // because on a mixed list they are the only identity and the only money
-  // figure a pending row has.
+  // `showGrnSide` is the stores' side -- the GRN report's five amounts, Total
+  // Amount among them. Pending has nothing else (bar the BPAD register's four
+  // columns, where `showBpad` adds them), and Valid GRNS deliberately drops
+  // them, so that no money column on the accounts tab is the stores' number.
+  // Total GRNS keeps them, because on a mixed list they are the only money
+  // figure a pending row has. Warehouse is on every layout, the Accounts ones
+  // included: which store a bill came through is how it is told apart there.
   //
   // `showAgeing` is the accounts side -- the ageing amounts and the CSD
   // controls, which only a GRN that reached accounts can use at all. Division
@@ -1082,11 +1473,19 @@ export default function ResultsTable({
   const showAgeing = !isPending;
   // Cheque view: a row per cheque, so the per-GRN columns -- GRN No and Date,
   // Bill No and Date, Focus doc_no and the ageing amounts -- give way to the
-  // cheque's own summed Cheque Amount. GRN view is the other way round: the
-  // cheque's four columns are left off.
+  // cheque's own summed Cheque Amount. GRN view keeps every per-GRN column and
+  // leaves off only Account No (showChequeDetail); the cheque's own three
+  // columns stay on it, see showChequeFields below.
   const byCheque = showAgeing && accountsView === ACCOUNTS_CHEQUE_VIEW;
   const showGrnDetail = !byCheque;
   const showChequeDetail = showAgeing && accountsView !== ACCOUNTS_GRN_VIEW;
+  // The Accounts GRN view now shows the cheque's three own columns -- Cheque
+  // No, Cheque Date, PaymentDocNo -- because a prepared cheque's can be typed
+  // over there (see chequeEdit and ChequeDetailsDialog). Not on the Cheque Not
+  // Prepared section (chequeColumns), where all three are blank by definition.
+  // Account No stays off the GRN view (showChequeDetail): it is the
+  // configuration screen's, not the report's, and nobody edits it here.
+  const showChequeFields = showAgeing && !byCheque && chequeColumns;
   // The Ageing column -- days from BillHandOverToAcc to ChqDate -- on the
   // Accounts layout only (Accounts, and its Cheque Not Prepared section): the
   // question of how long Accounts took to cut a cheque is theirs.
@@ -1121,6 +1520,9 @@ export default function ResultsTable({
   const [forwardFormRow, setForwardFormRow] = useState(null);
   const [forwardFormTo, setForwardFormTo] = useState(null);
   const [forwardFormError, setForwardFormError] = useState('');
+  // The row the Edit cheque details dialog is open for, or null. The dialog
+  // keeps its own busy and error, for the same reason the forward form does.
+  const [chequeFormRow, setChequeFormRow] = useState(null);
 
   // The header row below, counted. Seven columns every layout shares --
   // Division through Vendor Code -- and the rest by the flags above. Kept
@@ -1129,7 +1531,7 @@ export default function ResultsTable({
   const columnCount =
     (multiMode && showAgeing ? 1 : 0) + // bulk-select checkbox
     (isAll ? 1 : 0) + // Match
-    (showGrnSide ? 1 : 0) + // Warehouse
+    1 + // Warehouse, on every layout
     4 + // Division, GRN No (Cheque No on Cheque view), Vendor, Vendor Code
     VENDOR_CELL_COUNT + // MSME No, MSME Status, Inter, Supply Type
     (showGrnDetail ? 3 : 0) + // GRN Date, Bill No, Bill Date
@@ -1141,14 +1543,21 @@ export default function ResultsTable({
     (showGrnStoreAge ? 1 : 0) + // Age from GRN Date, at the GRN store
     // Focus doc_no and the amounts, or the Cheque Amount in their place
     (showAgeing ? (showGrnDetail ? 1 + AMOUNT_COLUMNS.length : 1) : 0) +
-    // Cheque No (pinned up front on Cheque view), Cheque Date, PaymentDocNo,
-    // Account No
-    (showChequeDetail ? (byCheque ? 3 : 4) : 0) +
-    (showAccountsAgeing ? 1 : 0) + // Ageing
+    // Cheque No, Cheque Date and PaymentDocNo on the GRN layouts; Cheque Date
+    // and PaymentDocNo beside the pinned Cheque No on the Cheque view (its
+    // Cheque Amount is counted with the amounts above); Account No wherever
+    // showChequeDetail. So Total GRNS 4, the Cheque view 3, the Accounts GRN
+    // view 3.
+    (showChequeFields ? 3 : 0) +
+    (byCheque ? 2 : 0) +
+    (showChequeDetail ? 1 : 0) +
+    (showAccountsAgeing ? 2 : 0) + // BillHandOverToAcc, Ageing
     (showAgeing ? 2 : 0); // Status, Action
 
-  const isSent = (row) => row.csdSent || justSent.has(row.dprNo);
-  const isFiled = (row) => row.recordsSent || justFiled.has(row.dprNo);
+  // justSent, justFiled and busy hold grnKeyOf keys -- a GRN's number and
+  // Location -- since two branches can each have a GRN of one number.
+  const isSent = (row) => row.csdSent || justSent.has(grnKeyOf(row));
+  const isFiled = (row) => row.recordsSent || justFiled.has(grnKeyOf(row));
 
   /**
    * Where a row has got to in its own journey, as the three questions this
@@ -1248,14 +1657,14 @@ export default function ResultsTable({
     // if the fetch or the predicate disagrees -- it is what the person
     // pressed, and it is the one row whose action must not silently do
     // nothing.
-    return group.some((r) => r.dprNo === row.dprNo) ? group : [row, ...group];
+    return group.some((r) => grnKeyOf(r) === grnKeyOf(row)) ? group : [row, ...group];
   }
 
-  /** Mark a group in flight, and hand back its GRN numbers. */
+  /** Mark a group in flight, and hand back its GRNs' keys (grnKeyOf). */
   function beginBusy(group) {
-    const numbers = group.map((r) => r.dprNo);
-    setBusy(new Set(numbers));
-    return numbers;
+    const keys = group.map(grnKeyOf);
+    setBusy(new Set(keys));
+    return keys;
   }
 
   /**
@@ -1285,7 +1694,7 @@ export default function ResultsTable({
       // row that has none -- which is a group of one anyway, having no cheque
       // number to be grouped by.
       const group = await chequeGroup(row, destination === SEND_RECORDS ? canFile : canSend);
-      const numbers = beginBusy(group);
+      const keys = beginBusy(group);
       await Promise.all(
         group.map((r) => {
           const payload = { ...r, batchId: typeof batchId === 'number' ? batchId : null };
@@ -1293,7 +1702,7 @@ export default function ResultsTable({
         }),
       );
       const land = destination === SEND_RECORDS ? setJustFiled : setJustSent;
-      land((prev) => new Set([...prev, ...numbers]));
+      land((prev) => new Set([...prev, ...keys]));
       // Let the page reload, so the rows carry the server's own answer from
       // here on and the CSD screen's count is not stale behind this one.
       onSent?.();
@@ -1370,7 +1779,7 @@ export default function ResultsTable({
       return;
     }
 
-    const numbers = beginBusy(group);
+    const keys = beginBusy(group);
     try {
       await Promise.all(
         group.map((r) =>
@@ -1381,7 +1790,7 @@ export default function ResultsTable({
       // otherwise go on claiming the rows are sent after the reload disagrees.
       (fromRecords ? setJustFiled : setJustSent)((prev) => {
         const next = new Set(prev);
-        for (const dprNo of numbers) next.delete(dprNo);
+        for (const key of keys) next.delete(key);
         return next;
       });
       onSent?.();
@@ -1436,7 +1845,7 @@ export default function ResultsTable({
       // otherwise go on claiming the row is sent after the reload disagrees.
       setJustSent((prev) => {
         const next = new Set(prev);
-        next.delete(row.dprNo);
+        next.delete(grnKeyOf(row));
         return next;
       });
       onSent?.();
@@ -1545,7 +1954,7 @@ export default function ResultsTable({
     row.csdStage === 'MOVED_TO_ACCOUNTS' || awaitsAccounts(row, csdSteps) ? (
       <AccountsStagePicker
         row={row}
-        busy={busy.has(row.dprNo)}
+        busy={busy.has(grnKeyOf(row))}
         grouped={Boolean(row.chequeNo)}
         onReceive={receiveAccounts}
         onForwardSimple={forwardSimple}
@@ -1560,7 +1969,7 @@ export default function ResultsTable({
         row={row}
         sent={isSent(row)}
         filed={isFiled(row)}
-        busy={busy.has(row.dprNo)}
+        busy={busy.has(grnKeyOf(row))}
         canCsd={canHandToCsd(can)}
         chequeReady={chequePrepared(row) === true}
         grouped={Boolean(row.chequeNo)}
@@ -1572,7 +1981,7 @@ export default function ResultsTable({
   return (
     <>
       {error && <div className="alert alert--error">{error}</div>}
-      <div className="table-wrap table-wrap--sticky">
+      <TableFrame loading={loading}>
       <table className={multiMode && showAgeing ? 'table table--pinned-select' : 'table'}>
         <thead>
           <tr>
@@ -1583,7 +1992,10 @@ export default function ResultsTable({
               />
             )}
             {isAll && <th>Match</th>}
-            {showGrnSide && <th>Warehouse</th>}
+            {/* The GRN report's Warehouse, on every layout. On the Cheque view
+                every warehouse the cheque's bills came from, comma-separated:
+                one cheque can pay bills from several stores. */}
+            <th>Warehouse</th>
             {/* One column on every tab: the ageing report's own DivisionCode
                 where the row has one, and the configuration screen's resolved
                 branch code where it does not -- a Pending row has no ageing
@@ -1665,11 +2077,11 @@ export default function ResultsTable({
                   {c.label}
                 </th>
               ))}
-            {showChequeDetail && !byCheque && <th>Cheque No</th>}
+            {showChequeFields && <th>Cheque No</th>}
             {/* The day the cheque was cut, off the ageing report -- beside the
                 cheque it belongs to, and not to be read as the day it cleared.
                 That is the bank's answer, and it is in Status. */}
-            {showChequeDetail && <th>Cheque Date</th>}
+            {(byCheque || showChequeFields) && <th>Cheque Date</th>}
             {/* Every PayableAmount the cheque pays, added up on the server --
                 see chequeRows in routes/results.js. */}
             {byCheque && <th className="table__num">Cheque Amount</th>}
@@ -1684,11 +2096,19 @@ export default function ResultsTable({
                 PayableAmount beside it are headed and how every sheet of the
                 export spells it -- one name for the column wherever it is
                 read. */}
-            {showChequeDetail && <th>PaymentDocNo</th>}
+            {(byCheque || showChequeFields) && <th>PaymentDocNo</th>}
             {/* The account the branch banks through, off the configuration
                 screen rather than off any of the three reports -- so it sits
                 after the cheque, as the account that cheque was drawn on. */}
             {showChequeDetail && <th>Account No</th>}
+            {/* The day the bill reached Accounts, off the ageing report --
+                headed as the report and the export spell it. Right before the
+                Ageing, which counts from it. */}
+            {showAccountsAgeing && (
+              <th title="BillHandOverToAcc in the Vendor Ageing report: the day the bill was handed to Accounts. Ageing counts from this date.">
+                BillHandOverToAcc
+              </th>
+            )}
             {/* Days from the bill being handed to Accounts to the cheque being
                 cut -- or to the "Ageing as of" date, marked so, while no cheque
                 has been. See AgeingDays above. */}
@@ -1721,13 +2141,13 @@ export default function ResultsTable({
             </tr>
           )}
           {rows.map((row) => (
-            <tr key={byCheque ? `${row.chequeNo}:${row.dprNo}` : row.dprNo}>
+            <tr key={byCheque ? `${row.chequeNo}:${grnKeyOf(row)}` : grnKeyOf(row)}>
               {multiMode && showAgeing && (
                 <td className="table__select table__pin table__pin--select">
                   {canBulkSelect(row) && (
                     <input
                       type="checkbox"
-                      checked={selected.has(row.dprNo)}
+                      checked={selected.has(grnKeyOf(row))}
                       onChange={() => onToggleRow(row)}
                       aria-label={
                         byCheque
@@ -1743,7 +2163,7 @@ export default function ResultsTable({
                   <MatchState status={row.status} />
                 </td>
               )}
-              {showGrnSide && <td>{row.warehouse}</td>}
+              <td>{row.warehouse || <span className="table__miss">&mdash;</span>}</td>
               <td className="table__mono table__pin table__pin--division">
                 {row.divisionCode || row.branchDivisionCode || (
                   <span className="table__miss">&mdash;</span>
@@ -1827,22 +2247,51 @@ export default function ResultsTable({
                     )}
                   </td>
                 ))}
-              {showChequeDetail && !byCheque && (
+              {showChequeFields && (
                 <td className="table__mono">
-                  {row.chequeNo || <span className="table__miss">&mdash;</span>}
+                  <div className="cheque-cell">
+                    {row.chequeNo || <span className="table__miss">&mdash;</span>}
+                    {/* The pencil opens ChequeDetailsDialog for all three
+                        cheque fields -- see chequeEdit. Only on a GRN whose
+                        cheque is prepared, by the Cheque Prepared card's own
+                        rule (chequePrepared, which is null on a Pending row),
+                        and with an ageing entry to write to: ageingId is null
+                        wherever the server found no entry to pair the row with.
+                        The server refuses any other row as well. */}
+                    {chequeEdit && row.ageingId && chequePrepared(row) === true && (
+                      <button
+                        type="button"
+                        className="icon-btn ghost icon-btn--row"
+                        title={`Edit cheque details for GRN ${row.dprNo}`}
+                        aria-label={`Edit cheque details for GRN ${row.dprNo}`}
+                        onClick={() => setChequeFormRow(row)}
+                      >
+                        <IconPencil size={14} />
+                      </button>
+                    )}
+                  </div>
+                  <ChequeHistoryHint edits={row.chequeEdits} field="chequeNo" current={row.chequeNo} />
                 </td>
               )}
-              {showChequeDetail && (
-                <td>{formatDate(row.chqDate) || <span className="table__miss">&mdash;</span>}</td>
+              {(byCheque || showChequeFields) && (
+                <td>
+                  {formatDate(row.chqDate) || <span className="table__miss">&mdash;</span>}
+                  <ChequeHistoryHint edits={row.chequeEdits} field="chqDate" current={row.chqDate} date />
+                </td>
               )}
               {byCheque && <td className="table__num">{formatAmountOrDash(row.chequeAmount)}</td>}
-              {showChequeDetail && (
+              {(byCheque || showChequeFields) && (
                 /* Mono, like every other identifier in this table: it is a
                    reference to be read character by character and compared,
                    not a phrase. A dash where the report carries none, which is
                    how every other unanswered cell here reads. */
                 <td className="table__mono">
                   {row.paymentDocNo || <span className="table__miss">&mdash;</span>}
+                  <ChequeHistoryHint
+                    edits={row.chequeEdits}
+                    field="paymentDocNo"
+                    current={row.paymentDocNo}
+                  />
                 </td>
               )}
               {showChequeDetail && (
@@ -1857,6 +2306,9 @@ export default function ResultsTable({
                     <span className="table__miss">&mdash;</span>
                   )}
                 </td>
+              )}
+              {showAccountsAgeing && (
+                <td>{formatDate(row.billHandoverToAcc) || <span className="table__miss">&mdash;</span>}</td>
               )}
               {showAccountsAgeing && (
                 <td className="table__num">
@@ -1884,6 +2336,9 @@ export default function ResultsTable({
                       priorRejection={row.priorRejection}
                       filed={isFiled(row)}
                       clearedOn={row.chequeClearedOn}
+                      chqDate={row.chqDate}
+                      asOf={ageingAsOf}
+                      chequeStatus={row.chequeStatus}
                       stepsOn={csdSteps}
                     />
                   )}
@@ -1917,12 +2372,12 @@ export default function ResultsTable({
                       {actionPicker(row)}
                       {awaitsAccounts(row, false) &&
                         canTakeBack(row, canHandToCsd(can)) &&
-                        (!busy.has(row.dprNo) || recalling) && (
+                        (!busy.has(grnKeyOf(row)) || recalling) && (
                         <SendPicker
                           row={row}
                           sent
                           filed={false}
-                          busy={busy.has(row.dprNo)}
+                          busy={busy.has(grnKeyOf(row))}
                           canCsd={canHandToCsd(can)}
                           chequeReady={chequePrepared(row) === true}
                           grouped={Boolean(row.chequeNo)}
@@ -1934,7 +2389,7 @@ export default function ResultsTable({
                         <button
                           type="button"
                           className="csd csd--delete"
-                          disabled={busy.has(row.dprNo)}
+                          disabled={busy.has(grnKeyOf(row))}
                           onClick={() => deleteHandover(row)}
                           title={`Delete the CSD record for GRN ${row.dprNo} — it goes back to Accounts as never handed over`}
                         >
@@ -1952,7 +2407,7 @@ export default function ResultsTable({
           ))}
         </tbody>
       </table>
-      </div>
+      </TableFrame>
       {confirmDialog}
       {forwardFormRow && (
         <ForwardDetailsDialog
@@ -1967,10 +2422,24 @@ export default function ResultsTable({
               : `GRN ${forwardFormRow.dprNo}`
           }
           to={forwardFormTo}
-          busy={busy.has(forwardFormRow.dprNo)}
+          busy={busy.has(grnKeyOf(forwardFormRow))}
           error={forwardFormError}
           onSubmit={submitForwardForm}
           onClose={() => setForwardFormRow(null)}
+        />
+      )}
+      {chequeFormRow && (
+        <ChequeDetailsDialog
+          row={chequeFormRow}
+          /* The hospitals' route. Pharmacy Results draws its own copy of this
+             dialog with the pharmacies' (api.phUpdateChequeDetails), which is
+             the one thing that differs between the two. */
+          save={api.updateChequeDetails}
+          onSaved={() => {
+            setChequeFormRow(null);
+            onChequeEdited?.();
+          }}
+          onClose={() => setChequeFormRow(null)}
         />
       )}
     </>

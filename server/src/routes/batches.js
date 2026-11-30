@@ -3,7 +3,7 @@ import multer from 'multer';
 import { config } from '../config/env.js';
 import { query } from '../db/pool.js';
 import { requireAuth, requireScreen } from '../middleware/auth.js';
-import { asyncHandler } from '../middleware/error.js';
+import { asyncHandler, tablesNotMigrated } from '../middleware/error.js';
 import {
   readGrnReport,
   readAgeingReport,
@@ -169,7 +169,10 @@ export function fileNames(files) {
 }
 
 /**
- * The GRNs the BPAD register is read against, keyed by `VENDORCODE|GRNNUMBER`.
+ * The GRNs the BPAD register is read against, keyed by `VENDORCODE|GRNNUMBER`
+ * -- under each key, every Location's GRN of that vendor and number, since the
+ * number does not say which branch's bill a register row is about (see "What a
+ * GRN is known by" in services/ingest.js). Each carries its `unitKey`.
  *
  * Both halves are required to match, and both go through normKey -- the same
  * fold the reconciliation matches with -- so the register's spelling of a
@@ -208,15 +211,16 @@ async function grnMatchKeys(grnRows, branches) {
   const add = (id) => {
     if (!id.vendorCode || !id.grnNoKey) return;
     const key = `${normKey(id.vendorCode)}|${id.grnNoKey}`;
-    // First writer wins. The same GRN can appear in more than one upload, and
-    // findLatest-style ordering below hands them over newest first.
-    if (!identities.has(key)) {
-      identities.set(key, {
-        ...id,
-        vendorCodeKey: normKey(id.vendorCode),
-        bpadLocationKeys: bpadLocationsFor(id.grnLocation, branches),
-      });
-    }
+    const sharing = identities.get(key) ?? [];
+    // First writer wins, within a Location. The same GRN can appear in more
+    // than one upload, and the query below hands them over newest first.
+    if (sharing.some((other) => other.unitKey === id.unitKey)) return;
+    sharing.push({
+      ...id,
+      vendorCodeKey: normKey(id.vendorCode),
+      bpadLocationKeys: bpadLocationsFor(id.grnLocation, branches),
+    });
+    identities.set(key, sharing);
   };
 
   if (grnRows.length > 0) {
@@ -232,6 +236,7 @@ async function grnMatchKeys(grnRows, branches) {
         invNo: row.billNo,
         invDate: row.billDate,
         grnLocation: row.location,
+        unitKey: row.unitKey ?? normKey(row.location),
       });
     }
     return identities;
@@ -241,12 +246,12 @@ async function grnMatchKeys(grnRows, branches) {
   // most recent report's version of itself -- the same tie-break the "all
   // uploads" views use.
   const { rows } = await query(
-    `SELECT DISTINCT ON (vendor_code, dpr_no_key)
+    `SELECT DISTINCT ON (vendor_code, dpr_no_key, unit_key)
             vendor_code, vendor_name, dpr_no, dpr_no_key, dpr_date,
-            total_amount, po_no, bill_no, bill_date, location
+            total_amount, po_no, bill_no, bill_date, location, unit_key
      FROM grn_transactions
      WHERE vendor_code IS NOT NULL AND vendor_code <> ''
-     ORDER BY vendor_code, dpr_no_key, batch_id DESC, id DESC`,
+     ORDER BY vendor_code, dpr_no_key, unit_key, batch_id DESC, id DESC`,
   );
   for (const row of rows) {
     add({
@@ -260,10 +265,35 @@ async function grnMatchKeys(grnRows, branches) {
       invNo: row.bill_no,
       invDate: row.bill_date,
       grnLocation: row.location,
+      unitKey: row.unit_key,
     });
   }
 
   return identities;
+}
+
+/**
+ * The GRNs one register row is about: of the ones sharing its vendor code and
+ * GRN number (`sharing`, one entry of grnMatchKeys' map), those whose branch is
+ * known by the Location the row carries -- or, where none is, those whose
+ * branch sets no Location to check (bpadLocationsFor returns null), which
+ * match on vendor code and GRN number alone as they always did.
+ *
+ * One, nearly always. More than one only where two Locations' GRNs share both
+ * a vendor code and a number and the configuration cannot tell them apart --
+ * and there the row's Inv.No. settles it, where it is the bill number of some
+ * of them and not of the others. Where it does not, the row is every such
+ * GRN's: the register has said where the bill under that number is, and
+ * nothing says which branch's bill it meant. None means the row is another
+ * branch's bill, and is turned away (see grnMatchKeys).
+ */
+export function grnsForRegisterRow(sharing, locationKey, invNo) {
+  const located = sharing.filter((id) => id.bpadLocationKeys?.has(locationKey));
+  const candidates = located.length > 0 ? located : sharing.filter((id) => !id.bpadLocationKeys);
+  if (candidates.length < 2) return candidates;
+  const invNoKey = normKey(invNo);
+  const billed = invNoKey ? candidates.filter((id) => normKey(id.invNo) === invNoKey) : [];
+  return billed.length > 0 ? billed : candidates;
 }
 
 /**
@@ -403,14 +433,18 @@ export function bpadLocationsFor(grnLocation, branches) {
  * worse than a column that is honestly empty.
  *
  * The register can carry a GRN more than once -- it repeats one across a split
- * invoice -- so this is keyed off which GRNs were SEEN, not off a count.
+ * invoice -- so this is keyed off which GRNs were SEEN, not off a count. A GRN
+ * being its number and its Location, a row seen for Secunderabad's
+ * GBMW0000780 says nothing of HITECH City's: each is looked for by its own
+ * unitKey, which every register row was given when it was matched to its GRN.
  */
 export function bpadRowsForGrns(registerRows, identities) {
-  const seen = new Set(registerRows.map((r) => `${r.vendorCodeKey}|${r.grnNoKey}`));
+  const keyOf = (r) => `${r.vendorCodeKey}|${r.grnNoKey}|${r.unitKey ?? ''}`;
+  const seen = new Set(registerRows.map(keyOf));
 
   const missing = [];
-  for (const [key, id] of identities) {
-    if (seen.has(key)) continue;
+  for (const id of [...identities.values()].flat()) {
+    if (seen.has(keyOf(id))) continue;
     missing.push({
       sourceRowNo: null,
       slNo: null,
@@ -433,6 +467,7 @@ export function bpadRowsForGrns(registerRows, identities) {
       pendingWithUser: null,
       pendReason: null,
       inRegister: false,
+      unitKey: id.unitKey,
     });
   }
 
@@ -515,14 +550,18 @@ batchesRouter.post(
     const ageings = readEach(ageingFiles, 'Vendor Ageing report', readAgeingReport);
     const banks = readEach(bankFiles, 'Bank statement', readBankStatement);
 
-    // One row per GRN number, as saveBatch will store them, so the BPAD filler
-    // rows and the summary are built from the same row a GRN is stored as. A
-    // GRN in more than one report keeps the later report's row, which is what
-    // lastRowPerGrn does with a report that repeats one.
+    // One row per GRN -- number and Location -- as saveBatch will store them,
+    // so the BPAD filler rows and the summary are built from the same row a
+    // GRN is stored as. A GRN in more than one report keeps the later report's
+    // row, which is what lastRowPerGrn does with a report that repeats one.
     const grnRows = lastRowPerGrn(grns.flatMap((g) => g.rows));
+    // Where two files carry one GRN's ageing rows, the later file's are kept --
+    // "one GRN's" being its number under one division, as saveBatch stores
+    // and replaces them. SE1GBMW0000780 and HC1GBMW0000780 are two GRNs' rows,
+    // and both are kept.
     const ageingRows = lastFilePerKey(
       ageings.map((a) => a.rows),
-      (r) => r.grnNumberKey,
+      (r) => (r.grnNumberKey ? `${r.grnNumberKey}|${r.divisionKey ?? normKey(r.divisionCode)}` : null),
     );
 
     // Read last, and the only one narrowed as it is read -- against this
@@ -543,14 +582,18 @@ batchesRouter.post(
       const turnedAway = new Map();
       const keep = (vendorCodeKey, grnNoKey, locationKey) => {
         registerLocations.add(locationKey);
-        const id = identities.get(`${vendorCodeKey}|${grnNoKey}`);
-        if (!id) return false;
-        if (id.bpadLocationKeys && !id.bpadLocationKeys.has(locationKey)) {
+        const sharing = identities.get(`${vendorCodeKey}|${grnNoKey}`);
+        if (!sharing) return false;
+        // Not yet the Inv.No. -- keep has not been given it, and only says
+        // whether the row is some GRN's; which one is settled below.
+        if (grnsForRegisterRow(sharing, locationKey, null).length === 0) {
           bpadOtherBranchCount += 1;
-          for (const required of id.bpadLocationKeys) {
-            const seen = turnedAway.get(required) ?? new Map();
-            seen.set(locationKey, (seen.get(locationKey) ?? 0) + 1);
-            turnedAway.set(required, seen);
+          for (const id of sharing) {
+            for (const required of id.bpadLocationKeys) {
+              const seen = turnedAway.get(required) ?? new Map();
+              seen.set(locationKey, (seen.get(locationKey) ?? 0) + 1);
+              turnedAway.set(required, seen);
+            }
           }
           return false;
         }
@@ -559,9 +602,21 @@ batchesRouter.post(
       bpads = readEach(bpadFiles, 'BPAD register', (buffer) => readBpadReport(buffer, { keep }));
       const mismatch = bpadLocationMismatch(turnedAway, registerLocations, branches);
       if (mismatch) return res.status(400).json({ error: mismatch });
+      // Each kept row given the Location key of the GRN it is about -- its own
+      // branch's GRN of that vendor and number (grnsForRegisterRow) -- so that
+      // two branches' GRNs of one number each keep their own register rows.
+      const keyOf = (r) => (r.vendorCodeKey && r.grnNoKey ? `${r.vendorCodeKey}|${r.grnNoKey}|${r.unitKey}` : null);
       const registerRows = lastFilePerKey(
-        bpads.map((b) => b.rows),
-        (r) => (r.vendorCodeKey && r.grnNoKey ? `${r.vendorCodeKey}|${r.grnNoKey}` : null),
+        bpads.map((b) =>
+          b.rows.flatMap((row) =>
+            grnsForRegisterRow(
+              identities.get(`${row.vendorCodeKey}|${row.grnNoKey}`) ?? [],
+              normKey(row.location),
+              row.invNo,
+            ).map((id) => ({ ...row, unitKey: id.unitKey })),
+          ),
+        ),
+        keyOf,
       );
       // Every GRN in scope gets a row, whether or not a register had one for
       // it -- see bpadRowsForGrns.
@@ -714,3 +769,10 @@ batchesRouter.get(
     });
   }),
 );
+
+// An upload carrying an ageing report puts the Accounts desk's typed-over
+// cheque details back onto the new rows (carryChequeEditsFor in
+// services/ingest.js), reading cheque_edits -- a table a migration adds. Until
+// it has been run, say so, as the ph_ routers do, rather than "Something went
+// wrong on the server".
+batchesRouter.use(tablesNotMigrated('The cheque details tables'));

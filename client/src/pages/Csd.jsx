@@ -23,7 +23,7 @@ import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client.js';
 import { exportCsd } from '../services/exporter.js';
 import { singlePress } from '../services/press.js';
-import LocationFilter from '../components/LocationFilter.jsx';
+import LocationFilter, { allLocations } from '../components/LocationFilter.jsx';
 import MsmeFilter from '../components/MsmeFilter.jsx';
 import {
   formatAmount,
@@ -38,7 +38,9 @@ import { useAuth } from '../context/AuthContext.jsx';
 import PageSizeSelect, { usePageSize } from '../components/PageSize.jsx';
 import Sheet from '../components/Sheet.jsx';
 import Loading from '../components/Loading.jsx';
+import TableFrame from '../components/TableFrame.jsx';
 import ViewModeRadios from '../components/ViewModeRadios.jsx';
+import ExportMenu, { keyedSheets, pickedItems } from '../components/ExportMenu.jsx';
 import VendorCells, { VENDOR_CELL_COUNT } from '../components/VendorCells.jsx';
 import { ACCOUNTS_CHEQUE_VIEW, ACCOUNTS_GRN_VIEW, leadFigures, tabTitle } from '../services/resultsViews.js';
 import { csdChequeHandovers, expandCheques } from '../services/chequeGroups.js';
@@ -516,17 +518,19 @@ function CsdQueue({ source, sources }) {
   const [search, setSearch] = useState('');
   const [q, setQ] = useState('');
 
-  // One branch, by the name the configuration screen gives it, or '' for every
-  // branch in scope. It narrows the cards as well as the rows -- see the note
-  // on LOCATION_FILTER in routes/csd.js -- so the four counts describe the
-  // queue as it is being looked at rather than as a whole.
+  // The branches ticked in the Location picker, by the names the configuration
+  // screen gives them, or [] for every branch in scope. It narrows the cards as
+  // well as the rows -- see the note on LOCATION_FILTER in routes/csd.js -- so
+  // the four counts describe the queue as it is being looked at rather than as
+  // a whole.
   //
   // Local state rather than the URL, which the stage filter uses: a stage is
   // linked to from the results page's cards and is worth bookmarking, where a
   // location is a view somebody adjusts while reading this screen.
-  const [location, setLocation] = useState('');
-  // 'MSME', 'NON_MSME', or '' for every vendor -- the MSME dropdown. Counted
-  // inside like Location, for the same reason. See MsmeFilter.jsx.
+  const [location, setLocation] = useState([]);
+  // 'ELIGIBLE', 'NOT_ELIGIBLE', 'NON_MSME', or '' for every vendor -- the MSME
+  // dropdown. Counted inside like Location, for the same reason. See
+  // MsmeFilter.jsx.
   const [msme, setMsme] = useState('');
 
   // How the queue is read: a row per GRN, or a row per cheque with its
@@ -824,11 +828,55 @@ function CsdQueue({ source, sources }) {
     setPage(1);
   }
 
-  async function handleExport() {
+  /**
+   * Export Excel's list (components/ExportMenu.jsx): the whole queue, then a
+   * sheet per stage -- every stage the stage filter offers, Moved to accounts
+   * included, since a row can be filtered to it. Each says how many rows it
+   * holds: handovers on GRN view, cheques on Cheque view, as the cards count.
+   * The stage on screen is ticked when the list opens -- the whole queue when
+   * none is chosen -- so Download alone hands back what is showing.
+   */
+  const stageRows = (key) => {
+    const bucket = data?.stages?.[key];
+    return bucket ? (byCheque ? bucket.cheques ?? 0 : bucket.count ?? 0) : 0;
+  };
+  const queueRows = STAGES.reduce((n, s) => n + stageRows(s.key), 0);
+  // The whole queue's count, for All stages. Handovers add up across the
+  // stages; cheques do not -- a cheque whose bills sit at two stages is counted
+  // at both (the server's stage counts say not to add them) -- so on Cheque
+  // view it is the page's own total, one per cheque, while no stage narrows
+  // the page; with one chosen there is no such figure, and no hint.
+  const allStagesRows = !byCheque ? queueRows : !stage && data ? data.total : null;
+  const unit = byCheque ? 'cheque' : 'GRN';
+  const rowsHint = (n) => `${n.toLocaleString('en-IN')} ${unit}${n === 1 ? '' : 's'}`;
+  const exportOptions = keyedSheets(
+    [{ label: 'All stages', stage: '' }, ...STAGES.map((s) => ({ label: s.label, stage: s.key }))],
+    (sheet) => sheet.label,
+    (sheet) => {
+      if (!data?.stages) return undefined;
+      if (sheet.stage) return rowsHint(stageRows(sheet.stage));
+      return allStagesRows === null ? undefined : rowsHint(allStagesRows);
+    },
+  );
+  const shownSheet = exportOptions.find((option) => option.item.stage === (stage || ''));
+
+  /**
+   * The sheets ticked in Export Excel's list, as one workbook. The search, the
+   * branch, MSME and the GRNs / Cheques switch carry into every sheet; each
+   * sheet's own stage stands in for the stage filter's.
+   */
+  async function handleExport(keys) {
+    const chosen = pickedItems(exportOptions, keys);
+    if (chosen.length === 0) return;
     setExporting(true);
     setError('');
     try {
-      await exportCsd(q, stage, location, csdView, source.vendorMaster ? msme : '', {
+      await exportCsd({
+        q,
+        location,
+        view: csdView,
+        msme: source.vendorMaster ? msme : '',
+        sheets: chosen,
         list: source.list,
         pharmacy: source.key === PHARMACY,
       });
@@ -998,7 +1046,7 @@ function CsdQueue({ source, sources }) {
   const queueEmpty =
     data &&
     !q &&
-    !location &&
+    allLocations(location) &&
     !msme &&
     Object.values(data.stages ?? {}).every((bucket) => (bucket?.count ?? 0) === 0);
 
@@ -1235,14 +1283,17 @@ function CsdQueue({ source, sources }) {
             </>
           )}
 
-          <button
-            className="ghost"
-            type="button"
-            onClick={handleExport}
-            disabled={exporting || !data?.total}
-          >
-            {exporting ? 'Preparing…' : 'Export Excel'}
-          </button>
+          {/* The queue's sheets to tick -- all of it, and each stage -- and a
+              workbook of the ticked ones; see handleExport. Off while the
+              queue in scope is empty, as the button was. */}
+          <ExportMenu
+            sheets={exportOptions}
+            defaultKeys={shownSheet ? [shownSheet.key] : []}
+            onExport={handleExport}
+            busy={exporting}
+            disabled={!data || (data.stages ? queueRows === 0 : !data.total)}
+            title={`Choose which of the ${source.label} queue's sheets to download as Excel — the whole queue, and a sheet per stage`}
+          />
         </div>
       </div>
 
@@ -1253,7 +1304,9 @@ function CsdQueue({ source, sources }) {
       ) : (
         data && (
           <>
-            <div className="table-wrap table-wrap--sticky">
+            {/* With the loader over it while the next rows are on their way
+                -- a stage, search, page or Location changed. See TableFrame. */}
+            <TableFrame loading={loading}>
               <table className={multiMode ? 'table table--pinned-select' : 'table'}>
                 <thead>
                   <tr>
@@ -1535,7 +1588,7 @@ function CsdQueue({ source, sources }) {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableFrame>
 
             <div className="pager">
               <span className="pager__info">

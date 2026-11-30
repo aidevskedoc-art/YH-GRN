@@ -21,6 +21,7 @@
 import { api } from '../api/client.js';
 import {
   HOSPITAL_CHAIN,
+  ageBucketOf,
   chainFor,
   spanDays,
   spanId,
@@ -30,8 +31,8 @@ import {
   totalDays,
 } from './stages.js';
 import { awaitsAccounts, stepsOnIn } from './csdSteps.js';
-import { chequeNotRequired, chequePrepared, paymentNotRequired } from './cheque.js';
-import { ageingDays, asBpadAgeRow, bpadAgeDays, grnStoreAgeDays, todayIso } from './ageing.js';
+import { chequeNotRequired, chequePrepared, paymentNotRequired, rowChequeClearance } from './cheque.js';
+import { ageingDays, asBpadAgeRow, bpadAgeDays, grnStoreAgeDays, notIntegratedAgeDays, todayIso } from './ageing.js';
 
 /*
  * The GRNs / Cheques switch's two values. Spelled here rather than imported
@@ -42,12 +43,40 @@ const ACCOUNTS_GRN_VIEW = 'grn';
 const ACCOUNTS_CHEQUE_VIEW = 'cheque';
 
 /**
+ * The Accounts Status values a row per cheque can never show: each is a bill
+ * with no cheque drawn up, and the Cheques view lists cheques. A sheet of one
+ * of them is read by GRN whatever the switch says, rather than written empty
+ * -- as the table on screen is (PharmacyResults.jsx reads this too). CASH_PAYMENT
+ * is the pharmacies' cash bill, which has no cheque either.
+ */
+export const NO_CHEQUE_PROGRESS = new Set([
+  'CHEQUE_NOT_PREPARED',
+  'CHEQUE_NOT_REQUIRED',
+  'PAYMENT_NOT_REQUIRED',
+  'CASH_PAYMENT',
+]);
+
+/**
+ * Whether an Accounts sheet is read a row per cheque under the GRNs / Cheques
+ * switch's `view`: an Accounts sheet, not a Supply Type one (those are the
+ * Cheque Not Prepared section's), and not one of the no-cheque Status values.
+ */
+export function sheetByCheque(sheet, view) {
+  return (
+    view === ACCOUNTS_CHEQUE_VIEW &&
+    sheet.status === 'VALID' &&
+    !sheet.supplyType &&
+    !NO_CHEQUE_PROGRESS.has(sheet.progress)
+  );
+}
+
+/**
  * The vendor's details off the Vendor Master, beside the vendor on every GRN
  * sheet as on every GRN table -- see services/vendorMsme.js on the server: its
- * MSME registration, and the Inter and Supply Type picked on the Vendor Master
- * screen. Text: an Udyam number is an identifier. A blank is a vendor the
- * Vendor Master has no row for, which is not the same as Non-MSME, No or
- * Regular.
+ * MSME registration and MSME Status, and the Inter and Supply Type picked on
+ * the Vendor Master screen. Text: an Udyam number is an identifier. A blank is
+ * a vendor the Vendor Master has no row for, which is not the same as
+ * Non-MSME, No or Regular.
  *
  * `group` is for the ageing sheet, whose header carries a band over its
  * columns; every other sheet ignores it.
@@ -102,9 +131,9 @@ const AGEING_COLUMNS = [
 /**
  * Valid GRNs -- both matched statuses, the ones that agree on the bill number
  * and the ones that do not. Every row here has an ageing entry, so the
- * accounts side leads throughout: Division carries the ageing
- * report's DivisionCode in place of the GRN report's Warehouse, and the amount
- * columns come across with their source spelling.
+ * accounts side leads throughout: Division carries the ageing report's
+ * DivisionCode, and the amount columns come across with their source
+ * spelling. The GRN report's Warehouse leads it all, as on the table.
  *
  * Four columns the reconciliation layout carries are dropped here, all for the
  * same reason -- on this tab they say nothing a reader needs. Total Amount is
@@ -116,6 +145,7 @@ const AGEING_COLUMNS = [
  */
 const MATCHED_COLUMNS = [
   { key: 'status', label: 'Status' },
+  { key: 'warehouse', label: 'Warehouse' },
   { key: 'divisionCode', label: 'Division' },
   { key: 'dprNo', label: 'GRN No (DPR.No)' },
   { key: 'poNo', label: 'PO No' },
@@ -166,11 +196,29 @@ const MATCHED_COLUMNS = [
   { key: 'csdStage', label: 'CSD Status' },
 ];
 
-/** The cheque's own columns, which GRN view leaves off -- as the table does. */
+/**
+ * The cheque's own columns. The CSD queue's GRN view leaves them off; the
+ * Accounts table on GRN view keeps the first three and leaves off Account No,
+ * which it shows on Cheque view (ResultsTable's showChequeFields and
+ * showChequeDetail) -- see the two Accounts sets below.
+ */
 const CHEQUE_DETAIL_KEYS = new Set(['chequeNo', 'chqDate', 'paymentDocNo', 'accountNo']);
 
-/** The Accounts sheet on GRN view: a row per GRN, without the cheque's columns. */
-const ACCOUNTS_GRN_COLUMNS = MATCHED_COLUMNS.filter((c) => !CHEQUE_DETAIL_KEYS.has(c.key));
+/**
+ * The Accounts sheet on GRN view: a row per GRN, with the cheque's number,
+ * date and payment document, as the table shows them on Accounts and on its
+ * Cheque Prepared section -- a Stale or Uncleared sheet is read by them. Not
+ * Account No, which the table keeps for Cheque view (MATCHED_COLUMNS has none).
+ */
+const ACCOUNTS_GRN_COLUMNS = MATCHED_COLUMNS.filter((c) => c.key !== 'accountNo');
+
+/**
+ * The same, for the bills with no cheque drawn up -- the Cheque Not Prepared
+ * section, its Supply Type cards and the Accounts row's card that opens it:
+ * without the three cheque columns, which that table leaves out as blank on
+ * every one of its rows (chequeColumns in ResultsTable). See exportSection.
+ */
+const ACCOUNTS_NO_CHEQUE_COLUMNS = MATCHED_COLUMNS.filter((c) => !CHEQUE_DETAIL_KEYS.has(c.key));
 
 /**
  * The Accounts sheet on Cheque view: a row per cheque, the per-GRN columns
@@ -180,6 +228,8 @@ const ACCOUNTS_GRN_COLUMNS = MATCHED_COLUMNS.filter((c) => !CHEQUE_DETAIL_KEYS.h
  */
 const ACCOUNTS_CHEQUE_COLUMNS = [
   { key: 'status', label: 'Status' },
+  // Every warehouse the cheque's bills came from (chequeRows on the server).
+  { key: 'warehouse', label: 'Warehouse' },
   { key: 'divisionCode', label: 'Division' },
   { key: 'chequeNo', label: 'Cheque No' },
   { key: 'chequeGrnCount', label: 'GRNs', integer: true },
@@ -281,9 +331,10 @@ const NOT_IN_BPAD = '__not_in_bpad__';
 /**
  * Whether a sheet is the Pending GRNs at GRN Store card's: Total GRNS rows
  * narrowed by NOT_IN_BPAD -- see cardSheet's 'missing' case in
- * resultsViews.js.
+ * resultsViews.js. Exported, with the next, for Pharmacy Results' export,
+ * whose sheets come out of the same sectionSheets.
  */
-function isGrnStoreSheet(spec) {
+export function isGrnStoreSheet(spec) {
   return spec.status === 'ALL' && spec.dept === NOT_IN_BPAD;
 }
 
@@ -294,7 +345,7 @@ function isGrnStoreSheet(spec) {
  * and dates (see rowSelect on the server). sectionSheets only puts a `dept` on
  * a Pending sheet with a register on file.
  */
-function isPendingBpadSheet(spec) {
+export function isPendingBpadSheet(spec) {
   return spec.status === 'PENDING' && Boolean(spec.dept) && spec.dept !== NOT_IN_BPAD;
 }
 
@@ -348,6 +399,17 @@ const BPAD_COLUMNS = [
   // one workbook carrying both calls the one figure one thing.
   { key: 'ageing', label: 'Age from GRN Date', integer: true },
 ];
+
+/**
+ * The Not Integrated in Accounts card's sheet: the register's columns above,
+ * with the last one the tab shows while that card is pressed -- Ageing, from
+ * the Accounts Received Date to the "as of" date picked on screen
+ * (notIntegratedAgeDays in services/ageing.js, worked out in sheetRows), which
+ * the sheet's title names (sectionSheets in resultsViews.js).
+ */
+const NOT_INTEGRATED_COLUMNS = BPAD_COLUMNS.map((c) =>
+  c.key === 'ageing' ? { ...c, label: 'Ageing' } : c,
+);
 
 /**
  * What every Turnaround file carries, whatever it is measuring: the fifteen
@@ -447,6 +509,23 @@ export function turnaroundSheetRows(rows, spans = [], chain = HOSPITAL_CHAIN) {
 }
 
 /**
+ * The GRN age rows a day-range tab's sheet holds (`bucket`, an AGE_BUCKETS
+ * key; see ageBucketSheets in services/resultsViews.js): the ones whose day
+ * count for the one span measured falls in that range, by the bounds the
+ * server counts the tab by. Every row without a range. None where a range is
+ * asked for without exactly one span to measure it by -- such a sheet is never
+ * offered, and a sheet named for a range must not hold rows outside it.
+ *
+ * Exported for Pharmacy Results' export, whose loader narrows its rows the
+ * same way.
+ */
+export function inAgeRange(rows, spans = [], bucket = '') {
+  if (!bucket) return rows;
+  if (spans.length !== 1) return [];
+  return rows.filter((r) => ageBucketOf(spanDays(r, spans[0])) === bucket);
+}
+
+/**
  * The CSD queue, column for column with the screen.
  *
  * Deliberately the same set the table shows and nothing more: an export that
@@ -529,7 +608,11 @@ const STATUS_LABELS = {
  * the GRN was never sent, and `stage` on the CSD layout, where every row has one
  * by definition.
  */
-/** The bank statement's verdict on a cheque, spelled for a reader. */
+/**
+ * The bank statement's verdict on a cheque, spelled for a reader -- the Cheque
+ * Status column's (Bank on the pharmacy sheets), beside its own Stale and
+ * Uncleared; see toCell.
+ */
 const CHEQUE_STATUS_LABELS = {
   CLEARED: 'Cleared',
   RETURNED: 'Returned',
@@ -587,9 +670,11 @@ const TITLES = {
   TURNAROUND: 'GRN Age From GRN to Accounts Report',
   BPAD: 'BPAD Register Report',
   CSD: 'CSD GRN Report',
-  // The Cheque Not Prepared section (CHEQUE_NOT_PREPARED_VIEW in
-  // resultsViews.js, which cannot be imported here: it imports this file).
-  // Its sheets ask for Accounts rows, so this names the report only.
+  // The two sections inside Accounts (CHEQUE_PREPARED_VIEW and
+  // CHEQUE_NOT_PREPARED_VIEW in resultsViews.js, which cannot be imported
+  // here: it imports this file). Their sheets ask for Accounts rows, so these
+  // name the reports only.
+  CHEQUE_PREPARED_VIEW: 'Cheque Prepared Report',
   CHEQUE_NOT_PREPARED_VIEW: 'Cheque Not Prepared Report',
 };
 
@@ -613,13 +698,15 @@ function slug(text) {
  * that: both sides of the match on one row, with Status saying which bucket
  * each is in -- the sheet the screen's Match column exists for. The GRN Store
  * card's sheet (`grnStore`, see isGrnStoreSheet) gets GRN_STORE_COLUMNS
- * instead: those plus Age from GRN Date.
+ * instead: those plus Age from GRN Date. And the BPAD sheet of the Not
+ * Integrated in Accounts card (`notIntegrated`) heads its last column Ageing,
+ * as the tab does with that card pressed.
  */
 export function columnsForStatus(
   status,
   spans = [],
   view,
-  { pendingBpad = false, grnStore = false, chain = HOSPITAL_CHAIN } = {},
+  { pendingBpad = false, grnStore = false, notIntegrated = false, chain = HOSPITAL_CHAIN, noCheque = false } = {},
 ) {
   // With the register's columns where the sheet is Pending GRNs at BPAD rows
   // -- see isPendingBpadSheet.
@@ -631,13 +718,17 @@ export function columnsForStatus(
   // still measure -- the same two things the table itself goes by.
   if (status === 'TURNAROUND') return turnaroundColumns(spansIn(chain, spans), chain);
   // `view` is the GRNs / Cheques switch, where the screen has one; without it
-  // a sheet carries every column, as before.
+  // a sheet carries every column, as before. `noCheque` is a sheet of bills
+  // with no cheque drawn up, laid out as the Cheque Not Prepared table is.
   if (status === 'VALID') {
     if (view === ACCOUNTS_CHEQUE_VIEW) return ACCOUNTS_CHEQUE_COLUMNS;
+    // With the switch or without it -- Total GRNS narrowed to its moved half
+    // has none, and still carries the Cheque Not Prepared card's sheet.
+    if (noCheque) return ACCOUNTS_NO_CHEQUE_COLUMNS;
     if (view === ACCOUNTS_GRN_VIEW) return ACCOUNTS_GRN_COLUMNS;
     return MATCHED_COLUMNS;
   }
-  if (status === 'BPAD') return BPAD_COLUMNS;
+  if (status === 'BPAD') return notIntegrated ? NOT_INTEGRATED_COLUMNS : BPAD_COLUMNS;
   if (status === 'CSD') {
     if (view === ACCOUNTS_CHEQUE_VIEW) return CSD_CHEQUE_COLUMNS;
     if (view === ACCOUNTS_GRN_VIEW) return CSD_GRN_COLUMNS;
@@ -687,7 +778,20 @@ function toCell(row, column) {
     if (row.csdStepsOff && awaitsAccounts(row, false)) return CSD_STAGE_LABELS.QUEUED;
     return CSD_STAGE_LABELS[row.csdStage] || 'Not sent';
   }
-  if (column.key === 'chequeStatus') return CHEQUE_STATUS_LABELS[row.chequeStatus] ?? null;
+  // The cheque's standing with the bank, as the Status pill says it on screen
+  // (rowChequeClearance in services/cheque.js): Cleared, Stale -- more than 90
+  // days past its Cheque Date as of the "Ageing as of" date picked on screen
+  // (today on the pharmacy sheets) -- or Uncleared, sent on and not cleared.
+  // The bank's Returned rides along where it applies, since a sheet has no
+  // tooltip to say it in; otherwise the statement's own word, or blank.
+  if (column.key === 'chequeStatus') {
+    const clearance = rowChequeClearance(row, row.ageingAsOf || todayIso());
+    const returned = row.chequeStatus === 'RETURNED' ? ' (returned)' : '';
+    if (clearance === 'CLEARED') return CHEQUE_STATUS_LABELS.CLEARED;
+    if (clearance === 'STALE') return `Stale${returned}`;
+    if (clearance === 'UNCLEARED') return `Uncleared${returned}`;
+    return CHEQUE_STATUS_LABELS[row.chequeStatus] ?? null;
+  }
   // What Ageing (days) counts to: the cheque date, or the "as of" date picked
   // on screen while there is none -- the table's "till" line, in words a sheet
   // can filter by. See sheetRows and services/ageing.js.
@@ -1026,9 +1130,9 @@ function save(blob, fileName) {
  * that view's cards narrowed them -- `progress` for a CSD stage or the cheque
  * pair, `dept` for a BPAD desk or a Pending one, `notIntegrated` (with its
  * `accountsFrom`) for the BPAD bills at Accounts the ageing report does not
- * have. Nothing narrowing is the view's
- * own sheet. See sectionSheets in services/resultsViews.js, which turns the
- * cards into these.
+ * have, `section` for the GRNs the GRN age view measures. Nothing narrowing is
+ * the view's own sheet. See sectionSheets in services/resultsViews.js, which
+ * turns the cards into these.
  *
  * Turnaround rows carry their day counts under `gaps`; lifted to the top
  * level here so the column keys resolve like every other column's, the same
@@ -1045,10 +1149,18 @@ async function sheetRows(batchId, spec, { q, location, msme, spans, view, ageing
     location,
     msme,
     progress: spec.progress,
+    // A Cheque Prepared card's sheet -- Cheque Cleared, Uncleared, Stale --
+    // with the date its Stale and Uncleared count to: the one its Cheque
+    // Status column is worked out to below, so the rows and the column agree.
+    clearance: spec.clearance,
+    asOf: spec.clearance ? ageingAsOf : undefined,
     dept: spec.dept,
     supplyType: spec.supplyType,
     notIntegrated: spec.notIntegrated,
     accountsFrom: spec.accountsFrom,
+    // The GRN age sheet's GRNs: the card pressed over that view (see
+    // ageSectionSheet in services/resultsViews.js), with `dept` above.
+    section: spec.section,
     view,
   });
   const { name } = answer;
@@ -1057,13 +1169,19 @@ async function sheetRows(batchId, spec, { q, location, msme, spans, view, ageing
   const chain = chainFor(HOSPITAL_CHAIN, stepsOn);
   const rows =
     spec.status === 'TURNAROUND'
-      ? turnaroundSheetRows(raw, spansIn(chain, spans), chain)
+      ? // A day-range tab's sheet holds that range's rows alone -- see
+        // inAgeRange.
+        turnaroundSheetRows(inAgeRange(raw, spansIn(chain, spans), spec.ageBucket), spansIn(chain, spans), chain)
       : spec.status === 'BPAD'
         ? // Age from GRN Date, as the tab shows it: a bill still at Stores
           // counts to the "as of" date picked on screen -- see
           // services/ageing.js. Over the server's own figure, which is as of
-          // today.
-          raw.map((r) => ({ ...r, ageing: bpadAgeDays(r, ageingAsOf) }))
+          // today. On the Not Integrated card's sheet, that card's Ageing
+          // instead: from the Accounts Received Date to the same date.
+          raw.map((r) => ({
+            ...r,
+            ageing: spec.notIntegrated ? notIntegratedAgeDays(r, ageingAsOf) : bpadAgeDays(r, ageingAsOf),
+          }))
         : isPendingBpadSheet(spec)
           ? // The same Age for the Pending GRNs at BPAD rows, counted from
             // the GRN Date on the row, as the table counts it.
@@ -1078,14 +1196,15 @@ async function sheetRows(batchId, spec, { q, location, msme, spans, view, ageing
   return { name, rows, stepsOn };
 }
 
+/** The MSME dropdown's choices (components/MsmeFilter.jsx) as file-name fragments. */
+const MSME_SLUGS = { ELIGIBLE: 'MSME_Eligible', NOT_ELIGIBLE: 'MSME_Not_Eligible', NON_MSME: 'Non_MSME' };
+
 /**
- * The MSME dropdown's choice as a file-name fragment -- "MSME", "Non_MSME" --
- * or null for every vendor, which adds nothing.
+ * The MSME dropdown's choice as a file-name fragment -- "MSME_Eligible",
+ * "Non_MSME" -- or null for every vendor, which adds nothing.
  */
 function msmeSlug(msme) {
-  if (msme === 'MSME') return 'MSME';
-  if (msme === 'NON_MSME') return 'Non_MSME';
-  return null;
+  return MSME_SLUGS[msme] ?? null;
 }
 
 /**
@@ -1121,7 +1240,7 @@ async function inBatches(items, work) {
  * it is per section: a reader on Total GRNS was not asking about CSD stages,
  * and eleven sheets to find the four they wanted is a worse answer than four.
  *
- * `sheets` is `[{ sheetName, status, progress, dept, title }]` --
+ * `sheets` is `[{ sheetName, status, progress, clearance, dept, title }]` --
  * built by sectionSheets in services/resultsViews.js out of the same card
  * declarations the row on screen is rendered from, so a card renamed or
  * reordered there moves its sheet with it and nothing here has to be edited.
@@ -1133,18 +1252,31 @@ async function inBatches(items, work) {
  * sheets always divide that section whole rather than whatever was left after a
  * dropdown had already cut it down.
  *
- * `msme` is the MSME dropdown's value ('MSME' or 'NON_MSME', '' for every
- * vendor). It narrows every sheet, as it narrows every card on screen, and it
- * joins the file name, so an MSME-only workbook is not mistaken for the whole.
+ * `msme` is the MSME dropdown's value ('ELIGIBLE', 'NOT_ELIGIBLE' or
+ * 'NON_MSME', '' for every vendor). It narrows every sheet, as it narrows every
+ * card on screen, and it joins the file name, so a workbook of one MSME Status
+ * is not mistaken for the whole.
+ *
+ * `sheets` is the ones ticked in Export Excel's list (components/ExportMenu.jsx)
+ * -- any of the section's, not necessarily its own first. `fileTitle` is what
+ * names the file: the section's title for a workbook of several, the one
+ * sheet's own for a workbook of one, so a single card's sheet arrives under
+ * that card's name. The first sheet's title when not said.
  */
 export async function exportSection(
   batchId,
   sheets,
-  { q, location, msme, spans = [], accountsView, ageingAsOf = todayIso() } = {},
+  { q, location, msme, spans = [], accountsView, ageingAsOf = todayIso(), fileTitle } = {},
 ) {
   // The GRNs / Cheques switch reaches the Accounts sheets only: those are the
-  // rows it changes on screen.
-  const viewFor = (s) => (s.status === 'VALID' ? accountsView : undefined);
+  // rows it changes on screen. And of those, not the bills with no cheque
+  // (sheetByCheque), which a row per cheque would write empty -- they are by
+  // GRN, laid out as the GRN view is.
+  const viewFor = (s) => {
+    if (s.status !== 'VALID') return undefined;
+    if (accountsView === ACCOUNTS_CHEQUE_VIEW && !sheetByCheque(s, accountsView)) return ACCOUNTS_GRN_VIEW;
+    return accountsView;
+  };
   const fetched = await inBatches(sheets, (s) =>
     sheetRows(batchId, s, {
       q,
@@ -1163,6 +1295,10 @@ export async function exportSection(
     columns: columnsForStatus(s.status, spans, viewFor(s), {
       pendingBpad: isPendingBpadSheet(s),
       grnStore: isGrnStoreSheet(s),
+      notIntegrated: Boolean(s.notIntegrated),
+      // The Cheque Not Prepared rows, wherever their sheet comes from: laid
+      // out as that section's table, without the three cheque columns.
+      noCheque: s.progress === 'CHEQUE_NOT_PREPARED' || Boolean(s.supplyType),
       // The run this sheet's rows were measured over -- see sheetRows.
       chain: chainFor(HOSPITAL_CHAIN, fetched[i].stepsOn),
     }),
@@ -1171,9 +1307,9 @@ export async function exportSection(
     title: s.title ?? titleForStatus(s.status),
   }));
 
-  // Named after the section it was taken off, so two sections' files do not
-  // land in Downloads under one name.
-  const report = slug(sheets[0]?.title ?? titleForStatus(sheets[0]?.status)) || 'GRN_Report';
+  // Named after the section it was taken off -- or the one sheet, where only
+  // one was ticked -- so two files do not land in Downloads under one name.
+  const report = slug(fileTitle ?? sheets[0]?.title ?? titleForStatus(sheets[0]?.status)) || 'GRN_Report';
 
   // Strip characters Windows rejects in a filename.
   const safeName = String(name).replace(/[^A-Za-z0-9._-]+/g, '_');
@@ -1192,8 +1328,9 @@ export async function exportSection(
     // and a Total GRNS file is not about PR-to-PO whatever the picker was left
     // set to.
     measured.length > 0 && slug(measured.map(spanLabel).join(' ')),
-    // A cheque-per-row file is a different report from a GRN-per-row one.
-    accountsView === ACCOUNTS_CHEQUE_VIEW && sheets.some((s) => s.status === 'VALID') && 'Cheque_View',
+    // A cheque-per-row file is a different report from a GRN-per-row one --
+    // where a sheet ticked actually is a row per cheque.
+    sheets.some((s) => viewFor(s) === ACCOUNTS_CHEQUE_VIEW) && 'Cheque_View',
     msmeSlug(msme),
     safeName,
   ]
@@ -1217,7 +1354,15 @@ const LOG_COLUMNS = [
 ];
 
 /**
- * The activity log as a file, with the screen's filters applied.
+ * The activity log as a workbook: a sheet for each of the log's cards ticked
+ * in Export Excel's list -- every entry, the deletions, a category -- each with
+ * the screen's other filters applied.
+ *
+ * `filters` is the screen's scope: the log (`source`), the search, the person
+ * and the dates, which carry into every sheet. `sheets` is
+ * `[{ label, category, deleted }]`: what each sheet narrows to on top of that,
+ * in place of the category and Deleted cards' own filters -- a sheet is that
+ * card's entries, as the hospital sheets are their cards' rows.
  *
  * `describe` turns one entry's details into readable text -- passed in by the
  * screen so the file and the page word them identically.
@@ -1226,32 +1371,66 @@ const LOG_COLUMNS = [
  * file holds is the filters' to say (`source`); this only names it for what
  * it is, as the two CSD queues' files are, so the two logs cannot be mistaken
  * for one another in a Downloads folder.
+ *
+ * Answers each sheet's count, and whether the server stopped short of every
+ * matching entry (`truncated`, out of `total`), so the screen can say which.
  */
-export async function exportLogs(filters, describe, { pharmacy = false } = {}) {
-  const data = await api.listLogs({ ...filters, all: true });
-  const categoryLabels = Object.fromEntries((data.categories ?? []).map((c) => [c.key, c.label]));
+export async function exportLogs(filters, describe, { pharmacy = false, sheets = [{ label: '' }] } = {}) {
   const stamp = (value) => {
     const at = new Date(value);
     if (!Number.isFinite(at.getTime())) return null;
     return `${at.toLocaleDateString('en-GB')} ${at.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
   };
 
-  const rows = data.rows.map((r) => ({
-    ...r,
-    time: stamp(r.createdAt),
-    userName: r.userName || r.username,
-    categoryLabel: categoryLabels[r.category] || r.category,
-    detailText: describe(r.details).join('\n') || null,
-  }));
+  const fetched = await inBatches(sheets, async (sheet) => {
+    const data = await api.listLogs({
+      ...filters,
+      category: sheet.category || '',
+      deleted: Boolean(sheet.deleted),
+      all: true,
+    });
+    const categoryLabels = Object.fromEntries((data.categories ?? []).map((c) => [c.key, c.label]));
+    const rows = data.rows.map((r) => ({
+      ...r,
+      time: stamp(r.createdAt),
+      userName: r.userName || r.username,
+      categoryLabel: categoryLabels[r.category] || r.category,
+      detailText: describe(r.details).join('\n') || null,
+    }));
+    return { rows, truncated: Boolean(data.truncated), total: data.total };
+  });
 
   const report = pharmacy ? 'OP Pharmacy Activity Logs' : 'Activity Logs';
-  const blob = await buildXlsx(rows, { sheetName: report, columns: LOG_COLUMNS, title: report });
-  save(blob, `${slug(report)}_${new Date().toISOString().slice(0, 10)}.xlsx`);
-  return { count: rows.length, truncated: Boolean(data.truncated), total: data.total };
+  const blob = await buildWorkbook(
+    sheets.map((sheet, i) => ({
+      sheetName: sheet.label || report,
+      columns: LOG_COLUMNS,
+      title: sheet.label ? `${report} - ${sheet.label}` : report,
+      rows: fetched[i].rows,
+    })),
+  );
+  // One card's sheet arrives under that card's name; the whole log, or several
+  // cards, under the log's.
+  const only = sheets.length === 1 && (sheets[0].category || sheets[0].deleted) ? sheets[0].label : '';
+  save(blob, `${[slug(report), only && slug(only), new Date().toISOString().slice(0, 10)].filter(Boolean).join('_')}.xlsx`);
+  return {
+    sheets: sheets.map((sheet, i) => ({
+      label: sheet.label || report,
+      count: fetched[i].rows.length,
+      truncated: fetched[i].truncated,
+      total: fetched[i].total,
+    })),
+  };
 }
 
 /**
- * The CSD queue as a file, matching what is on screen.
+ * The CSD queue as a workbook: a sheet for each entry ticked in Export Excel's
+ * list -- the whole queue, and any of the stages -- matching what is on screen.
+ *
+ * `sheets` is `[{ label, stage }]`, `stage` '' for the whole queue. The
+ * search, the branch, MSME and the GRNs / Cheques switch are the screen's
+ * scope and carry into every sheet; each sheet's own stage stands in for the
+ * stage filter's, as a card's sheet does on the results screen.
  *
  * `all: true` because the queue is a handover list -- someone is working from
  * the whole of it, not from page three of it.
@@ -1260,16 +1439,15 @@ export async function exportLogs(filters, describe, { pharmacy = false } = {}) {
  * turn round, so it is flattened to a display string here; the same goes for
  * the status label, which the queue stores raw.
  */
-export async function exportCsd(q, stage, location, view, msme, { list = api.listCsd, pharmacy = false } = {}) {
-  const { rows: raw } = await list({
-    all: true,
-    q,
-    stage,
-    location,
-    msme,
-    view: view === ACCOUNTS_CHEQUE_VIEW ? ACCOUNTS_CHEQUE_VIEW : undefined,
-  });
-
+export async function exportCsd({
+  q,
+  location,
+  view,
+  msme,
+  sheets = [{ label: '', stage: '' }],
+  list = api.listCsd,
+  pharmacy = false,
+} = {}) {
   // The four stamps are timestamps; the screen shows the day, so the file does
   // too. Flattened here because toCell only reads top-level keys, and `date:
   // true` is for the yyyy-MM-dd columns rather than for a timestamp.
@@ -1279,36 +1457,52 @@ export async function exportCsd(q, stage, location, view, msme, { list = api.lis
     return Number.isFinite(at.getTime()) ? at.toLocaleDateString('en-GB') : null;
   };
 
-  const rows = raw.map((r) => ({
-    ...r,
-    queueDate: day(r.sentAt),
-    receivedDate: day(r.receivedAt),
-    approvedDate: day(r.approvedAt),
-    rejectedDate: day(r.rejectedAt),
-    movedToAccountsDate: day(r.movedToAccountsAt),
-  }));
+  const fetched = await inBatches(sheets, async (sheet) => {
+    const { rows: raw } = await list({
+      all: true,
+      q,
+      stage: sheet.stage || undefined,
+      location,
+      msme,
+      view: view === ACCOUNTS_CHEQUE_VIEW ? ACCOUNTS_CHEQUE_VIEW : undefined,
+    });
+    return raw.map((r) => ({
+      ...r,
+      queueDate: day(r.sentAt),
+      receivedDate: day(r.receivedAt),
+      approvedDate: day(r.approvedAt),
+      rejectedDate: day(r.rejectedAt),
+      movedToAccountsDate: day(r.movedToAccountsAt),
+    }));
+  });
 
   // The CS Department screen's other view, the pharmacies' queue (`pharmacy`):
   // named for what it is, so the two queues' files cannot be mistaken for one
   // another in a Downloads folder.
   const report = pharmacy ? 'OP Pharmacy CSD GRN Report' : titleForStatus('CSD');
+  const columns = pharmacy ? pharmacyCsdColumns(view) : columnsForStatus('CSD', [], view);
 
-  // The stage joins the name when one is chosen, so two exports taken minutes
-  // apart are not the same file with different contents.
+  // One stage's sheet alone puts the stage in the name, as the stage filter
+  // used to, so two exports taken minutes apart are not the same file with
+  // different contents.
+  const onlyStage = sheets.length === 1 ? sheets[0].stage : '';
   const fileName = `${[
     slug(report),
-    stage && slug(stage),
+    onlyStage && slug(onlyStage),
     view === ACCOUNTS_CHEQUE_VIEW && 'Cheque_View',
     msmeSlug(msme),
   ]
     .filter(Boolean)
     .join('_')}.xlsx`;
 
-  const blob = await buildXlsx(rows, {
-    sheetName: report,
-    columns: pharmacy ? pharmacyCsdColumns(view) : columnsForStatus('CSD', [], view),
-    title: report,
-  });
+  const blob = await buildWorkbook(
+    sheets.map((sheet, i) => ({
+      sheetName: sheet.label || report,
+      columns,
+      title: sheet.stage ? `${report} - ${sheet.label}` : report,
+      rows: fetched[i],
+    })),
+  );
   save(blob, fileName);
 }
 
@@ -1405,13 +1599,13 @@ function msmeColumns(fields) {
 
 /**
  * The reco as one workbook -- every vendor once, as the screen shows it: a
- * sheet per card on the screen, in the cards' order and under their names --
- * the whole vendor master first, then each verdict on its own. Plain, with no
- * colour anywhere: the Remarks column already says what differs.
+ * sheet per card ticked in Export Excel's list, in the cards' order and under
+ * their names -- the whole vendor master first, then each verdict on its own.
+ * Plain, with no colour anywhere: the Remarks column already says what differs.
  *
- * `cards` is the page's own card list, `[{ label, status }]` with `status`
- * null for the card that holds every row -- so a card renamed or added there
- * moves its sheet with it, and nothing here has to be edited.
+ * `cards` is the ticked ones of the page's own card list, `[{ label, status }]`
+ * with `status` null for the card that holds every row -- so a card renamed or
+ * added there moves its sheet with it, and nothing here has to be edited.
  *
  * Every row is fetched once and divided here, rather than a request per card.
  * Only the search narrows the sheets: the field chip is a way of looking at
@@ -1445,8 +1639,10 @@ export async function exportMsmeReco({ q, cards = [] } = {}) {
     })),
   );
 
-  // A searched file is a different file from the whole reco, so it says so.
-  const fileName = `${['HIS_vs_FOCUS_Reco', q && slug(q), new Date().toISOString().slice(0, 10)]
+  // A searched file is a different file from the whole reco, so it says so --
+  // and one verdict's sheet alone (Export Excel's list) is named for it.
+  const onlyCard = cards.length === 1 && cards[0].status ? cards[0].label : '';
+  const fileName = `${['HIS_vs_FOCUS_Reco', onlyCard && slug(onlyCard), q && slug(q), new Date().toISOString().slice(0, 10)]
     .filter(Boolean)
     .join('_')}.xlsx`;
   save(blob, fileName);
@@ -1499,20 +1695,30 @@ export function vendorAddress(row) {
 /**
  * The master's columns in the order the screen and the export both show them:
  * VENDOR_CODE and VENDOR_NAME first -- the two every row is read by, which the
- * screen holds at the left edge -- then the two picked ones (VENDOR_PICKED) and
- * the Address typed for printing, then every other column in the stored order
- * (the latest file's own).
+ * screen holds at the left edge -- then the vendor's MSME Status, the two
+ * picked ones (VENDOR_PICKED) and the Address typed for printing, then every
+ * other column in the stored order (the latest file's own). MSME Status, Inter
+ * and Supply Type stand in the order the GRN tables carry them.
  *
  * Each is `{ key, label, index }`, `index` pointing into `headers`; a picked
- * one has index -1 and names its field as `picked`, and the Address has index
- * -1 and `address: true`. Keys are by position (`c3`), not by header: the
- * headers are the files' to choose, and one spelled like a key toCell treats
- * specially ("status") must still come out as written.
+ * one has index -1 and names its field as `picked`, the Address has index -1
+ * and `address: true`, and the MSME Status -- worked out by the server from
+ * ENTERPRISE_TYPE and ENTERPRISE_ACTIVITY, never typed -- has index -1,
+ * `msmeStatus: true` and a `hint` for its header. Keys are by position (`c3`),
+ * not by header: the headers are the files' to choose, and one spelled like a
+ * key toCell treats specially ("status") must still come out as written.
  */
 export function vendorMasterLayout({ headers = [], codeIndex = -1, nameIndex = -1 } = {}) {
   const lead = [codeIndex, nameIndex].filter((i) => i >= 0);
   return [
     ...lead.map((index) => ({ key: `c${index}`, label: headers[index], index })),
+    {
+      key: 'vm_msmeStatus',
+      label: 'MSME Status',
+      index: -1,
+      msmeStatus: true,
+      hint: 'Worked out from ENTERPRISE_TYPE and ENTERPRISE_ACTIVITY; blank in either is Non-MSME',
+    },
     ...Object.entries(VENDOR_PICKED).map(([field, spec]) => ({ key: `vm_${field}`, label: spec.label, index: -1, picked: field })),
     { key: 'vm_address', label: 'Address', index: -1, address: true },
     ...headers.map((label, index) => ({ key: `c${index}`, label, index })).filter((c) => !lead.includes(c.index)),
@@ -1520,42 +1726,57 @@ export function vendorMasterLayout({ headers = [], codeIndex = -1, nameIndex = -
 }
 
 /**
- * The master as one sheet, laid out as the screen is (vendorMasterLayout),
- * with the card and the search on screen applied. Plain, as the HIS vs FOCUS
- * workbook is.
+ * The master as a workbook, laid out as the screen is (vendorMasterLayout): a
+ * sheet for each card ticked in Export Excel's list -- the whole master, and
+ * any STATUS card -- with the search and the MSME dropdown on screen (`q`,
+ * `msme`) applied to each. Plain, as the HIS vs FOCUS workbook is.
  *
- * `view` is the card's key and `label` its name, which titles the sheet.
- * Through buildWorkbook, which cleans the sheet name: a card is named after a
+ * `sheets` is `[{ view, label }]`: the card's key, and its name, which titles
+ * its sheet -- '' for the whole master's, which is just "Vendor Master". The
+ * columns are the same on every sheet, so they are read off the first answer.
+ * Through buildWorkbook, which cleans the sheet names: a card is named after a
  * STATUS value the file chose, and Excel refuses some characters in one.
  */
-export async function exportVendorMaster({ view, label, q } = {}) {
-  const data = await api.vendorMasterRows({ view, q, all: true });
-  const layout = vendorMasterLayout(data);
+export async function exportVendorMaster({ q, msme, sheets = [{ view: undefined, label: '' }] } = {}) {
+  const answers = await inBatches(sheets, (sheet) => api.vendorMasterRows({ view: sheet.view, q, msme, all: true }));
+  const layout = vendorMasterLayout(answers[0] ?? {});
   const columns = layout.map(({ key, label: heading }) => ({ key, label: heading }));
-  const rows = (data.rows ?? []).map((r) =>
-    Object.fromEntries(
-      layout.map((c) => [
-        c.key,
-        c.picked
-          ? VENDOR_PICKED[c.picked].options[pickedValue(r, c.picked)]
-          : c.address
-            ? vendorAddress(r) || null
-            : r.cells[c.index] ?? null,
-      ]),
-    ),
-  );
+  const rowsOf = (data) =>
+    (data.rows ?? []).map((r) =>
+      Object.fromEntries(
+        layout.map((c) => [
+          c.key,
+          c.picked
+            ? VENDOR_PICKED[c.picked].options[pickedValue(r, c.picked)]
+            : c.address
+              ? vendorAddress(r) || null
+              : c.msmeStatus
+                ? r.msmeStatus ?? null
+                : r.cells[c.index] ?? null,
+        ]),
+      ),
+    );
 
-  const title = label ? `Vendor Master - ${label}` : 'Vendor Master';
-  const blob = await buildWorkbook([{ sheetName: label || 'Vendor Master', rows, columns, title, plain: true }]);
+  const built = sheets.map((sheet, i) => ({
+    sheetName: sheet.label || 'Vendor Master',
+    rows: rowsOf(answers[i]),
+    columns,
+    title: sheet.label ? `Vendor Master - ${sheet.label}` : 'Vendor Master',
+    plain: true,
+  }));
+  const blob = await buildWorkbook(built);
 
+  // One card's sheet alone is named for the card; several, for the master.
+  const only = sheets.length === 1 ? sheets[0].label : '';
   const fileName = `${[
     'Vendor_Master',
-    label && slug(label),
+    only && slug(only),
+    msmeSlug(msme),
     q && slug(q),
     new Date().toISOString().slice(0, 10),
   ]
     .filter(Boolean)
     .join('_')}.xlsx`;
   save(blob, fileName);
-  return { count: rows.length };
+  return { count: built.reduce((n, sheet) => n + sheet.rows.length, 0) };
 }

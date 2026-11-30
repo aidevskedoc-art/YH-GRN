@@ -20,6 +20,7 @@
  * same branch on both screens.
  */
 import { folded } from './phIngest.js';
+import { pickedNames } from './branchScope.js';
 
 /** Is any branch ticked at all? While none is, nothing is narrowed. */
 export const PH_NONE_SELECTED = 'NOT EXISTS (SELECT 1 FROM ph_branch_configs WHERE is_selected)';
@@ -58,28 +59,34 @@ export function phBranchScope(keys) {
 }
 
 /**
- * branchPick: one branch, chosen by its Unit name (HIS) -- the Location
- * dropdown, and the one branch an account is confined to (users.branch_location;
+ * branchPick: the branches chosen by their Unit name (HIS) -- the Location
+ * picker, one branch or several, a row being in if any one of them claims it --
+ * and the one branch an account is confined to (users.branch_location;
  * branchFor returns null for an administrator and for an account that is not).
+ * The names are read as services/branchScope.js reads them (pickedNames), and
+ * folded once for the whole query.
  *
  * The confinement is a permission, applied to every query and never read off
  * the request. An account confined to a name no pharmacy branch carries sees no
  * pharmacy rows: that is the safe way round for a permission -- the alternative
  * is showing a confined account everything.
  *
- * @returns (value, params) => SQL with the name pushed onto `params`, or null
+ * @returns (value, params) => SQL with the names pushed onto `params`, or null
  *   when nothing is chosen
  */
 export function phBranchPick(keys) {
   return (value, params) => {
-    const wanted = String(value ?? '').trim();
-    if (!wanted) return null;
+    const wanted = pickedNames(value);
+    if (wanted.length === 0) return null;
     params.push(wanted);
-    const name = folded(`$${params.length}::text`);
+    // A name that folds to nothing names no branch, as a blank never has.
+    const names = `ARRAY(
+        SELECT ${folded('picked')} FROM unnest($${params.length}::text[]) AS picked
+         WHERE ${folded('picked')} <> ''
+      )`;
     return `EXISTS (
       SELECT 1 FROM ph_branch_configs bc
-      WHERE ${name} <> ''
-        AND ${folded('bc.location')} = ${name}
+      WHERE ${folded('bc.location')} = ANY (${names})
         AND ${rowIsBranchs(keys)}
     )`;
   };

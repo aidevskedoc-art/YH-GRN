@@ -94,6 +94,18 @@ async function request(path, { method = 'GET', body, isForm = false, isSignIn = 
   return payload;
 }
 
+/**
+ * The Location picker's choice, onto a request's query string: one `location`
+ * per branch ticked, by the name the configuration screen gives it, and none
+ * at all for All locations -- which the server reads as no narrowing. A lone
+ * name is taken as well as a list.
+ */
+function setLocations(params, location) {
+  for (const name of [].concat(location ?? [])) {
+    if (name) params.append('location', name);
+  }
+}
+
 export const api = {
   login: (username, password) =>
     request('/auth/login', { method: 'POST', body: { username, password }, isSignIn: true }),
@@ -152,26 +164,45 @@ export const api = {
   summary: (id, { q, location, msme } = {}) => {
     const params = new URLSearchParams();
     if (q) params.set('q', q);
-    if (location) params.set('location', location);
-    // 'MSME' or 'NON_MSME' -- the MSME dropdown, a scope like Location. See
-    // MsmeFilter.jsx.
+    setLocations(params, location);
+    // 'ELIGIBLE', 'NOT_ELIGIBLE' or 'NON_MSME' -- the MSME dropdown, a scope
+    // like Location. See MsmeFilter.jsx.
     if (msme) params.set('msme', msme);
     return request(`/batches/${id}/summary?${params}`);
   },
   /**
+   * The Cheque Prepared section's Cheque Cleared, Uncleared and Stale cards:
+   * `{ clearance: { CLEARED, UNCLEARED, STALE } }`, each `{ count, cheques,
+   * amount }`. Scoped as the summary is; `asOf` is the "Ageing as of" date
+   * Stale and Uncleared count to, today when not sent.
+   */
+  chequeClearance: (id, { q, location, msme, asOf } = {}) => {
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    setLocations(params, location);
+    if (msme) params.set('msme', msme);
+    if (asOf) params.set('asOf', asOf);
+    return request(`/batches/${id}/cheque-clearance?${params}`);
+  },
+  /**
    * `progress` is what the cards and the Status dropdown set: one of the cheque
-   * three, one of the four CSD stages, or one of the two Accounts cards' keys
-   * (see PROGRESS in routes/results.js).
+   * cards' keys, one of the four CSD stages, or one of the two Accounts cards'
+   * keys (see PROGRESS in routes/results.js).
+   *
+   * `clearance` is a Cheque Prepared section's card -- 'CLEARED', 'UNCLEARED'
+   * or 'STALE' -- narrowing on top of `progress`; Stale and Uncleared count to
+   * `asOf`.
    *
    * `action` is the Action filter: where the row has got to, narrowing on top of
    * `progress` rather than replacing it -- Cheque Prepared on the card, then
    * CSD received here. `actionCounts` asks for the counts beside that
    * dropdown's options to come back with the rows, as `actionCounts`.
    *
-   * `location` is one configured branch, by the name the configuration screen
-   * gives it. It narrows every figure on the page together -- rows, cards and
-   * the counts beside the filter options -- because it is a scope rather than a
-   * question about a row.
+   * `location` is the configured branches ticked in the Location picker, by
+   * the names the configuration screen gives them -- [] for every branch. It
+   * narrows every figure on the page together -- rows, cards and the counts
+   * beside the filter options -- because it is a scope rather than a question
+   * about a row.
    */
   results: (
     id,
@@ -181,6 +212,7 @@ export const api = {
       pageSize = 50,
       q,
       progress,
+      clearance,
       action,
       actionCounts,
       location,
@@ -198,9 +230,10 @@ export const api = {
     if (status) params.set('status', status);
     if (q) params.set('q', q);
     if (progress) params.set('progress', progress);
+    if (clearance) params.set('clearance', clearance);
     if (action) params.set('action', action);
     if (actionCounts) params.set('actionCounts', '1');
-    if (location) params.set('location', location);
+    setLocations(params, location);
     if (msme) params.set('msme', msme);
     // One BPAD desk, set by the breakdown cards under the Pending view -- the
     // register's answer for where each pending bill stopped. Spelled the same
@@ -219,13 +252,15 @@ export const api = {
     // its bills' PayableAmount summed into `chequeAmount`.
     if (view) params.set('view', view);
     // An ageing column's header, pressed: 'ageing', 'bpadAge' or 'storeAge',
-    // 'asc' or 'desc', and the "as of" date the column counts to -- so the
-    // server orders every page by the figures the table shows.
+    // and 'asc' or 'desc' -- so the server orders every page by the figures
+    // the table shows.
     if (sort) {
       params.set('sort', sort);
       params.set('dir', sortDir);
-      params.set('asOf', asOf);
     }
+    // The "Ageing as of" date: what a sorted ageing column counts to, and what
+    // the Cheque Prepared section's Stale and Uncleared count to.
+    if (asOf) params.set('asOf', asOf);
     return request(`/batches/${id}/results?${params}`);
   },
 
@@ -266,12 +301,13 @@ export const api = {
   ) => {
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
     if (q) params.set('q', q);
-    if (location) params.set('location', location);
+    setLocations(params, location);
     if (msme) params.set('msme', msme);
     if (dept) params.set('dept', dept);
     if (notIntegrated) params.set('notIntegrated', '1');
     if (accountsFrom) params.set('accountsFrom', accountsFrom);
-    // The Age from GRN Date header, pressed -- 'bpadAge', as `results` above.
+    // The age header, pressed, as `results` above -- 'bpadAge' for Age from
+    // GRN Date, 'notIntegratedAge' for the Not Integrated card's Ageing.
     if (sort) {
       params.set('sort', sort);
       params.set('dir', sortDir);
@@ -281,12 +317,26 @@ export const api = {
   },
 
   /** Per-stage day counts for the Turnaround tab. Statistics cover every row in
-   *  scope; only `rows` is paginated. */
-  turnaround: (id, { page = 1, pageSize = 50, q, location, msme } = {}) => {
+   *  scope; only `rows` is paginated. `section` is which GRNs -- ALL, BPAD,
+   *  VALID or PENDING, the card pressed over the view; Accounts when left out --
+   *  and `dept` narrows them to the register's desks, as on `results`. */
+  turnaround: (
+    id,
+    { page = 1, pageSize = 50, q, location, msme, section, dept, spanFrom, spanTo, ageBucket } = {},
+  ) => {
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
     if (q) params.set('q', q);
-    if (location) params.set('location', location);
+    setLocations(params, location);
     if (msme) params.set('msme', msme);
+    if (section) params.set('section', section);
+    if (dept) params.set('dept', dept);
+    // The one span picked ("Measure … to …"), for the day-range tabs' figures,
+    // and the tab pressed, which narrows the rows to that range.
+    if (spanFrom && spanTo) {
+      params.set('spanFrom', spanFrom);
+      params.set('spanTo', spanTo);
+      if (ageBucket) params.set('ageBucket', ageBucket);
+    }
     return request(`/batches/${id}/turnaround?${params}`);
   },
 
@@ -297,6 +347,15 @@ export const api = {
    */
   updateAgeingDates: (id, dates) =>
     request(`/ageing/${id}/dates`, { method: 'PATCH', body: dates }),
+
+  /**
+   * Type over a row's Cheque No, Cheque Date (yyyy-MM-dd) and PaymentDocNo --
+   * any of the three; '' blanks one; fields left out are not touched. `id` is
+   * the row's ageingId. Needs the Edit cheque details tick box. Answers the
+   * three values as they now stand and the history entry written (`edit`), or
+   * `edit: null` when nothing changed.
+   */
+  updateChequeDetails: (id, body) => request(`/ageing/${id}/cheque`, { method: 'PATCH', body }),
 
   /* --- The CSD queue ------------------------------------------------------
      A handover is its own record, not part of a batch: it keeps its own copy of
@@ -314,7 +373,7 @@ export const api = {
     if (stage) params.set('stage', stage);
     // Like `q` and unlike `stage`, these two narrow the counts as well: see the
     // note on LOCATION_FILTER in routes/csd.js.
-    if (location) params.set('location', location);
+    setLocations(params, location);
     if (msme) params.set('msme', msme);
     if (all) params.set('all', '1');
     // One cheque's handovers, matched exactly rather than searched for. The
@@ -482,9 +541,24 @@ export const api = {
     if (q) params.set('q', q);
     // One branch, by its Unit name -- the Location dropdown -- and MSME or
     // Non-MSME vendors. Scopes like the search: every card and count follows.
-    if (location) params.set('location', location);
+    setLocations(params, location);
     if (msme) params.set('msme', msme);
     return request(`/op-pharmacy/results/summary?${params}`);
+  },
+
+  /**
+   * The Cheque Prepared section's Cheque Cleared, Uncleared and Stale cards on
+   * the OP Pharmacy screens -- `chequeClearance` above, over the pharmacies'
+   * scope: `{ clearance: { CLEARED, UNCLEARED, STALE } }`, each `{ count,
+   * cheques, amount }`, Stale and Uncleared counted to `asOf`.
+   */
+  phChequeClearance: ({ q, location, msme, asOf } = {}) => {
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    setLocations(params, location);
+    if (msme) params.set('msme', msme);
+    if (asOf) params.set('asOf', asOf);
+    return request(`/op-pharmacy/results/cheque-clearance?${params}`);
   },
 
   /**
@@ -492,13 +566,19 @@ export const api = {
    * in accounts in scope, plus one page of the rows -- the shape `turnaround`
    * answers in, so the same table draws it.
    */
-  phTurnaround: ({ page = 1, pageSize = 50, q, location, msme, all } = {}) => {
+  phTurnaround: ({ page = 1, pageSize = 50, q, location, msme, all, spanFrom, spanTo, ageBucket } = {}) => {
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
     if (q) params.set('q', q);
-    if (location) params.set('location', location);
+    setLocations(params, location);
     if (msme) params.set('msme', msme);
     // Every row in scope and no paging -- the export's.
     if (all) params.set('all', '1');
+    // The day-range tabs -- see `turnaround` above.
+    if (spanFrom && spanTo) {
+      params.set('spanFrom', spanFrom);
+      params.set('spanTo', spanTo);
+      if (ageBucket) params.set('ageBucket', ageBucket);
+    }
     return request(`/op-pharmacy/results/turnaround?${params}`);
   },
 
@@ -507,6 +587,10 @@ export const api = {
    * updateCsdDates for the pharmacy queue. Administrators only.
    */
   phUpdateCsdDates: (id, dates) => request(`/op-pharmacy/csd/${id}/dates`, { method: 'PATCH', body: dates }),
+
+  /** updateChequeDetails for a pharmacy ageing row. Needs the Ph-Edit cheque details tick box. */
+  phUpdateChequeDetails: (id, body) =>
+    request(`/op-pharmacy/ageing/${id}/cheque`, { method: 'PATCH', body }),
 
   /**
    * Acknowledge one pharmacy GRN CSD marked Moved to accounts, by its CSD
@@ -523,12 +607,14 @@ export const api = {
    * One page of pharmacy GRNs. `status` is VALID, PENDING, ALL or one stored
    * verdict; `progress` one of the cheque five the hospital results use
    * (CLEARED, CHEQUE_PREPARED, CHEQUE_NOT_REQUIRED, CHEQUE_NOT_PREPARED,
-   * PAYMENT_NOT_REQUIRED); `dept` one BPAD desk. Each narrows on top of the
-   * others.
+   * PAYMENT_NOT_REQUIRED); `clearance` a Cheque Prepared section's card
+   * (CLEARED, UNCLEARED, STALE), counted to `asOf`; `dept` one BPAD desk. Each
+   * narrows on top of the others.
    */
   phResults: ({
     status,
     progress,
+    clearance,
     action,
     actionCounts,
     dept,
@@ -542,10 +628,25 @@ export const api = {
     all,
     page = 1,
     pageSize = 50,
+    sort,
+    sortDir,
+    asOf,
   } = {}) => {
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
     if (status) params.set('status', status);
     if (progress) params.set('progress', progress);
+    // Cheque Cleared, Uncleared or Stale -- the Cheque Prepared section's cards.
+    if (clearance) params.set('clearance', clearance);
+    // An ageing column's header, pressed -- 'ageing', 'bpadAge' or 'storeAge',
+    // with 'asc' or 'desc' -- as `results` above.
+    if (sort) {
+      params.set('sort', sort);
+      params.set('dir', sortDir);
+    }
+    // The page's "Ageing as of" date: what a sorted ageing column counts to,
+    // and what the Cheque Prepared section's Stale and Uncleared count to. The
+    // server takes its own today without one.
+    if (asOf) params.set('asOf', asOf);
     // The Cheque Not Prepared section's Stents / Regular cards.
     if (supplyType) params.set('supplyType', supplyType);
     if (msme) params.set('msme', msme);
@@ -555,7 +656,7 @@ export const api = {
     if (actionCounts) params.set('actionCounts', '1');
     if (dept) params.set('dept', dept);
     if (q) params.set('q', q);
-    if (location) params.set('location', location);
+    setLocations(params, location);
     // 'cheque' for the Accounts view's Cheque view: one row per cheque.
     if (view) params.set('view', view);
     // Every row, unpaginated -- the export.
@@ -574,15 +675,35 @@ export const api = {
    * card's figure (`notIntegrated`). `dept` narrows the rows to one desk;
    * `notIntegrated` to that card's bills, from `accountsFrom` where given.
    */
-  phBpad: ({ q, location, msme, dept, notIntegrated, accountsFrom, all, page = 1, pageSize = 50 } = {}) => {
+  phBpad: ({
+    q,
+    location,
+    msme,
+    dept,
+    notIntegrated,
+    accountsFrom,
+    all,
+    page = 1,
+    pageSize = 50,
+    sort,
+    sortDir,
+    asOf,
+  } = {}) => {
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
     if (q) params.set('q', q);
-    if (location) params.set('location', location);
+    setLocations(params, location);
     if (msme) params.set('msme', msme);
     if (dept) params.set('dept', dept);
     if (notIntegrated) params.set('notIntegrated', '1');
     if (accountsFrom) params.set('accountsFrom', accountsFrom);
     if (all) params.set('all', '1');
+    // The age header, pressed -- 'bpadAge' or 'notIntegratedAge', as `bpad`
+    // above -- counted to the "Age as of" date.
+    if (sort) {
+      params.set('sort', sort);
+      params.set('dir', sortDir);
+      if (asOf) params.set('asOf', asOf);
+    }
     return request(`/op-pharmacy/results/bpad?${params}`);
   },
 
@@ -607,7 +728,7 @@ export const api = {
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
     if (q) params.set('q', q);
     if (stage) params.set('stage', stage);
-    if (location) params.set('location', location);
+    setLocations(params, location);
     if (msme) params.set('msme', msme);
     if (all) params.set('all', '1');
     if (chequeNo) params.set('chequeNo', chequeNo);
@@ -669,15 +790,18 @@ export const api = {
 
   /**
    * The master in vendor code order, each row as its `cells` in the order of
-   * `headers` with its `supplyType` and `inter`, and `lastApply` the last
-   * vendor master file applied to it (null before any). `view` is a card: ALL
-   * (the default), NO_STATUS, or a STATUS value; `q` searches every column
-   * shown. `all` drops the paging, for the export.
+   * `headers` with its `supplyType`, `inter` and `msmeStatus`, and
+   * `lastApply` the last vendor master file applied to it (null before any).
+   * `view` is a card: ALL (the default), NO_STATUS, or a STATUS value; `q`
+   * searches every column shown; `msme` is the MSME dropdown, as on the GRN
+   * screens, and narrows the cards' counts too. `all` drops the paging, for
+   * the export.
    */
-  vendorMasterRows: ({ view, q, page = 1, pageSize = 20, all } = {}) => {
+  vendorMasterRows: ({ view, q, msme, page = 1, pageSize = 20, all } = {}) => {
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
     if (view) params.set('view', view);
     if (q) params.set('q', q);
+    if (msme) params.set('msme', msme);
     if (all) params.set('all', '1');
     return request(`/vendor-master/rows?${params}`);
   },
@@ -696,22 +820,28 @@ export const api = {
    * `status` is which view's rows; the rest are the narrowings the cards on a
    * view set, so that a section's workbook can ask for one card's rows per
    * sheet. `progress` is the Status column's own filter (the CSD stages and
-   * the cheque pair), `dept` one BPAD desk, `notIntegrated` and
-   * `accountsFrom` the BPAD view's Not Integrated in Accounts card. Anything
-   * left out narrows nothing.
+   * the cheque cards), `clearance` a Cheque Prepared section's card (Cheque
+   * Cleared, Uncleared, Stale) with `asOf` the "Ageing as of" date Stale and
+   * Uncleared count to, `dept` one BPAD desk, `notIntegrated` and
+   * `accountsFrom` the BPAD view's Not Integrated in Accounts card, `section`
+   * the GRNs the GRN age sheet measures (see `turnaround`). Anything left out
+   * narrows nothing.
    */
   exportRows: (
     id,
     status,
-    { q, progress, location, msme, dept, supplyType, view, notIntegrated, accountsFrom } = {},
+    { q, progress, clearance, asOf, location, msme, dept, supplyType, view, notIntegrated, accountsFrom, section } = {},
   ) => {
     const params = new URLSearchParams();
     if (status) params.set('status', status);
+    if (section) params.set('section', section);
     // 'cheque' for the Accounts view's Cheque view sheet -- see chequeRows.
     if (view) params.set('view', view);
     if (q) params.set('q', q);
     if (progress) params.set('progress', progress);
-    if (location) params.set('location', location);
+    if (clearance) params.set('clearance', clearance);
+    if (asOf) params.set('asOf', asOf);
+    setLocations(params, location);
     if (msme) params.set('msme', msme);
     if (dept) params.set('dept', dept);
     if (supplyType) params.set('supplyType', supplyType);

@@ -4,7 +4,9 @@ import { useAuth } from '../context/AuthContext.jsx';
 import { formatAmount, formatAmountOrDash, formatDate } from './ResultsTable.jsx';
 import SpanPicker from './SpanPicker.jsx';
 import {
+  AGE_BUCKETS,
   HOSPITAL_CHAIN,
+  ageTabSpan,
   chainFor,
   checkpointLabel,
   spanDays,
@@ -15,9 +17,12 @@ import {
   totalDays,
 } from '../services/stages.js';
 import { stepsOnIn } from '../services/csdSteps.js';
+import { tabTitle } from '../services/resultsViews.js';
+import { singlePress } from '../services/press.js';
 import PageSizeSelect, { usePageSize } from './PageSize.jsx';
 import VendorCells, { VENDOR_CELL_COUNT } from './VendorCells.jsx';
 import Loading from './Loading.jsx';
+import TableFrame from './TableFrame.jsx';
 
 const int = (n) => (n === null || n === undefined ? '' : Number(n).toLocaleString('en-IN'));
 
@@ -76,20 +81,39 @@ function Days({ value }) {
  * that run's -- see chainFor -- read off the answer itself, so the dates under
  * Reached are always the ones the day counts beside them run between.
  *
- * `sourceDated` is whether the ageing report behind the rows carries the stage
- * dates. The hospitals' does, so rows with no stage measured at all are an
- * upload made before those dates were captured, and the view says so. The
- * pharmacies' dates come from three files, any of which may not be on file
- * yet, so Pharmacy Results passes false and the table is drawn with whatever
- * stages can be measured.
+ * `section` and `dept` are which GRNs are measured, sent as they are: the card
+ * pressed over the view on Results -- ALL, BPAD, VALID or PENDING, with `dept`
+ * IN_BPAD for the Pending GRNs at BPAD -- or nothing, for the Accounts GRNs the
+ * report has always measured. A GRN the ageing report does not have yet comes
+ * back with its dates empty, and its day counts with them.
+ *
+ * `sourceDated` is whether every row is expected to carry the stage dates. The
+ * hospitals' Accounts GRNs are -- the ageing report behind them has the dates
+ * -- so rows with no stage measured at all are an upload made before those
+ * dates were captured, and the view says so. Results passes it only while the
+ * Accounts card is pressed: the other cards hold GRNs the ageing report does
+ * not have yet, which have no dates by rights. The pharmacies' dates come from
+ * three files, any of which may not be on file yet, so Pharmacy Results passes
+ * false and the table is drawn with whatever stages can be measured.
+ *
+ * `ageBucket` and `onAgeBucketChange` are the day-range tabs: while exactly one
+ * span is picked, tabs over the table split its rows by how many days that span
+ * took -- 0–30, 31–60, 61–90, 91–180, 181–365, above 365 (AGE_BUCKETS in
+ * services/stages.js) -- and `ageBucket` is the one pressed, '' for every row.
+ * Held by the page, as the spans are, so Export Excel can offer each range as a
+ * sheet. Without `onAgeBucketChange` there are no tabs.
  */
 export default function TurnaroundView({
   batchId,
   q,
   location,
   msme,
+  section,
+  dept,
   spans = [],
   onSpansChange,
+  ageBucket = '',
+  onAgeBucketChange,
   load: loadRows,
   updateDates = api.updateCsdDates,
   sourceDated = true,
@@ -110,6 +134,15 @@ export default function TurnaroundView({
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
 
+  // The span the day-range tabs are asked for: the one span picked, while
+  // exactly one is that the run can measure -- as the session knows the run,
+  // the request going out before the answer says which run it was measured
+  // over. With none or several there are no tabs, and so no range to narrow
+  // by. As a key (spanId), so the request is made again only when it changes.
+  const askedSpan = onAgeBucketChange ? ageTabSpan(chainFor(chain, sessionStepsOn), spans) : null;
+  const askedSpanKey = askedSpan ? spanId(askedSpan) : '';
+  const askedBucket = askedSpan ? ageBucket : '';
+
   // Which transaction is open for correction -- its dispatch id, or null -- and
   // what has been typed into it but not yet written: { csdReceived: '2026-04-11' }.
   //
@@ -123,10 +156,11 @@ export default function TurnaroundView({
   const [saving, setSaving] = useState(false);
 
   // Page 7 of the old result set is rarely a page of the new one, so changing
-  // the upload or the search starts again from the first page.
+  // the upload, the search, the GRNs measured or the day range starts again
+  // from the first page.
   useEffect(() => {
     setPage(1);
-  }, [batchId, q, location, msme]);
+  }, [batchId, q, location, msme, section, dept, askedSpanKey, askedBucket]);
 
   // Anything that fetches a different set of rows closes the editor. The draft
   // is held against a row that is about to leave the screen, and carrying it
@@ -134,7 +168,7 @@ export default function TurnaroundView({
   useEffect(() => {
     setEditingRow(null);
     setDraft({});
-  }, [batchId, q, location, msme, page]);
+  }, [batchId, q, location, msme, section, dept, page, askedSpanKey, askedBucket]);
 
   // Only the latest request may answer. Changing the scope from a later page
   // asks twice -- for that page of the new scope, then for its first -- and
@@ -146,12 +180,24 @@ export default function TurnaroundView({
     const mine = ++request.current;
     const latest = () => mine === request.current;
     setLoading(true);
-    const filters = { page, pageSize, q, location, msme };
+    // The tabs' span, while there is one, and the range pressed: the answer
+    // then carries the tabs' figures, and the rows are that range's alone.
+    const [spanFrom, spanTo] = askedSpanKey ? askedSpanKey.split('>') : [];
+    const filters = {
+      page,
+      pageSize,
+      q,
+      location,
+      msme,
+      section,
+      dept,
+      ...(askedSpanKey ? { spanFrom, spanTo, ageBucket: askedBucket || undefined } : {}),
+    };
     (loadRows ? loadRows(filters) : api.turnaround(batchId, filters))
       .then((answer) => latest() && setData(answer))
       .catch((err) => latest() && setError(err.message))
       .finally(() => latest() && setLoading(false));
-  }, [batchId, page, pageSize, q, location, msme, loadRows, sessionStepsOn]);
+  }, [batchId, page, pageSize, q, location, msme, section, dept, loadRows, sessionStepsOn, askedSpanKey, askedBucket]);
 
   useEffect(load, [load]);
 
@@ -257,6 +303,12 @@ export default function TurnaroundView({
   const shown = chainFor(chain, stepsOnIn(data));
   const picked = spansIn(shown, spans);
   const custom = picked.length > 0;
+  // The day-range tabs' figures: the answer's, for the one span picked -- and
+  // only while the answer is for that span, so a span just changed does not
+  // show the last one's counts until its own arrive.
+  const tabSpan = onAgeBucketChange && picked.length === 1 ? picked[0] : null;
+  const tabs =
+    tabSpan && data.ageSpan && spanId(data.ageSpan) === spanId(tabSpan) ? data.ageBuckets ?? null : null;
   const dayColumns = custom
     ? picked.map((span) => ({ key: spanId(span), label: spanLabel(span), span }))
     : stages.map((s) => ({ key: s.key, label: stageLabel(s.key) }));
@@ -276,8 +328,11 @@ export default function TurnaroundView({
   // An upload made before the stage dates were captured has rows but no dates.
   // Guarded on isEmpty: with nothing in scope every stage is empty too, and
   // that is a search with no matches rather than an upload with no dates.
-  // Only where the source carries those dates at all -- see sourceDated.
-  if (sourceDated && !isEmpty && overall.n === 0 && stages.every((s) => s.n === 0)) {
+  // Only where the source carries those dates at all -- see sourceDated -- and
+  // only of an answer for the GRNs now asked for: just after Accounts is
+  // pressed, the Pending answer still on screen has no dates by rights.
+  const answerForSection = !section || !data.section || data.section === section;
+  if (sourceDated && answerForSection && !isEmpty && overall.n === 0 && stages.every((s) => s.n === 0)) {
     return (
       <div className="alert alert--info">
         <strong>This upload predates the turnaround report.</strong> The stage dates are read at
@@ -331,7 +386,59 @@ export default function TurnaroundView({
         />
       )}
 
-      <div className="table-wrap table-wrap--sticky">
+      {/* The day-range tabs: the rows split by how many days the one span
+          picked took, counted by the server over every row in scope rather
+          than over this page. Pressing one lists that range alone; pressing
+          it again, or All, lists every row. Only while exactly one span is
+          picked: with none there is nothing to measure, and with two a row
+          would sit in two ranges at once. A row whose span is missing a date,
+          or runs backwards, is in no range -- only under All. */}
+      {tabs && (
+        <div className="cards cards--tabs" role="group" aria-label={`GRNs by ${spanLabel(tabSpan)} days`}>
+          <button
+            type="button"
+            className={`card stat stat--all ${ageBucket ? '' : 'is-active'}`}
+            onClick={singlePress(() => onAgeBucketChange(''))}
+            aria-pressed={!ageBucket}
+            title={tabTitle(
+              `Every GRN in scope, whatever its ${spanLabel(tabSpan)} days`,
+              ageBucket ? 'Show every GRN' : undefined,
+            )}
+          >
+            <div className="stat__label">All</div>
+            <div className="stat__value">{int(tabs.all.count)}</div>
+            <div className="stat__amount">₹ {formatAmount(tabs.all.amount)}</div>
+            <div className="stat__hint">{spanLabel(tabSpan)}</div>
+          </button>
+          {AGE_BUCKETS.map((bucket) => {
+            const figure = tabs.buckets.find((b) => b.key === bucket.key) ?? { count: 0, amount: 0 };
+            const on = ageBucket === bucket.key;
+            return (
+              <button
+                key={bucket.key}
+                type="button"
+                className={`card stat stat--${bucket.tone} ${on ? 'is-active' : ''}`}
+                onClick={singlePress(() => onAgeBucketChange(on ? '' : bucket.key))}
+                aria-pressed={on}
+                title={tabTitle(
+                  `${spanLabel(tabSpan)}: ${bucket.label}`,
+                  on ? 'Showing these only — press again for every GRN' : 'Show only these GRNs',
+                )}
+              >
+                <div className="stat__label">{bucket.label}</div>
+                <div className="stat__value">{int(figure.count)}</div>
+                <div className="stat__amount">₹ {formatAmount(figure.amount)}</div>
+                <div className="stat__hint">{spanLabel(tabSpan)}</div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* With the loader over it while a newer answer is on its way -- a card
+          just pressed, a page turned -- as every table has, since the rows on
+          screen until it lands are the last answer's. See TableFrame. */}
+      <TableFrame loading={loading}>
         <table className="table">
           <thead>
             <tr>
@@ -413,7 +520,9 @@ export default function TurnaroundView({
             </tr>
           </thead>
           <tbody>
-            {isEmpty && (
+            {/* Off the rows shown rather than the whole population: a day range
+                pressed can hold none of the GRNs in scope. */}
+            {rows.length === 0 && (
               <tr>
                 <td className="table__empty" colSpan={columnCount}>
                   Matches not found
@@ -426,8 +535,11 @@ export default function TurnaroundView({
               // `rowKey` where the rows carry one: a pharmacy GRN number is not
               // unique on its own. The hospitals' rows do not, and key by it.
               <tr key={row.rowKey ?? row.dprNo} className={isEditing ? 'is-editing' : undefined}>
+                {/* The ageing report's DivisionCode, or -- on a GRN it does
+                    not have yet -- the branch code the configuration screen
+                    resolves, as the results table shows it. */}
                 <td className="table__pin table__pin--division">
-                  {row.divisionCode || <span className="table__miss">&mdash;</span>}
+                  {row.divisionCode || row.branchDivisionCode || <span className="table__miss">&mdash;</span>}
                 </td>
                 <td className="table__mono table__pin table__pin--grn">{row.dprNo}</td>
                 <td className="table__mono">
@@ -443,7 +555,9 @@ export default function TurnaroundView({
                 <td className="table__num">{formatAmountOrDash(row.adjPurReturn)}</td>
                 <td className="table__num">{formatAmountOrDash(row.adjustedJv)}</td>
                 <td className="table__num">{formatAmountOrDash(row.tdsJv)}</td>
-                <td className="table__num">{formatAmount(row.payableAmount)}</td>
+                {/* A dash, not a blank, on a GRN the ageing report does not
+                    have yet, as the four before it. */}
+                <td className="table__num">{formatAmountOrDash(row.payableAmount)}</td>
                 <td className="table__mono">
                   {row.chequeNo || <span className="table__miss">&mdash;</span>}
                 </td>
@@ -536,7 +650,7 @@ export default function TurnaroundView({
             })}
           </tbody>
         </table>
-      </div>
+      </TableFrame>
 
       <div className="pager">
         <span className="pager__info">

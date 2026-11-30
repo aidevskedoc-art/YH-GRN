@@ -9,8 +9,8 @@
  * Reco (services/vendorMaster.js). The HIS vendor master is the correct data,
  * and the vendor master and the GRN report both come out of HIS, so the codes
  * are the same codes -- 437 of the 438 vendors on the GRNs are on it. A vendor
- * a later file leaves out keeps the number it last had, where the latest reco
- * alone would have forgotten it.
+ * a later file leaves out keeps the number and MSME Status it last had, where
+ * the latest reco alone would have forgotten them.
  *
  * Looked up on every read, never copied onto a GRN: a new reco, or an Inter or
  * Supply Type changed on the Vendor Master screen, shows on every GRN of that
@@ -52,13 +52,12 @@ export function phVendorCode(codeSql, focusCodeSql) {
 }
 
 /**
- * The MSME lookup, as SQL, for the vendor code in `vendorCodeSql`.
+ * The MSME number lookup, as SQL, for the vendor code in `vendorCodeSql`.
  *
- * Three answers, and the empty string is what tells them apart: NULL when the
- * Vendor Master has no row for the vendor, '' when it has one with no MSME
- * number, and the number otherwise. msmeFields below turns that into what the
- * columns say. msme_no is stored cleaned -- a placeholder such as "NA" or "-"
- * is NULL -- so "has a number" means a real one.
+ * NULL when the Vendor Master has no row for the vendor, '' when it has one
+ * with no MSME number, and the number otherwise; msmeFields below turns that
+ * into what the column says. msme_no is stored cleaned -- a placeholder such as
+ * "NA" or "-" is NULL -- so "has a number" means a real one.
  *
  * A scalar subquery rather than a join, for the page: it is not needed to sort
  * or filter, so Postgres evaluates it after the LIMIT, for the rows being
@@ -71,6 +70,16 @@ export function vendorMsmeNo(vendorCodeSql) {
     FROM vendor_master vm
     WHERE vm.code_key = ${codeKeyOf(vendorCodeSql)}
   )`;
+}
+
+/**
+ * The vendor's MSME Status, worked out from its ENTERPRISE_TYPE and
+ * ENTERPRISE_ACTIVITY (msmeStatusOf in services/vendorMaster.js): one of
+ * MSME_STATUS_LABELS' keys, or NULL when the master has no row for the vendor.
+ * A scalar subquery for the same reason as vendorMsmeNo.
+ */
+export function vendorMsmeStatus(vendorCodeSql) {
+  return `(SELECT vm.msme_status FROM vendor_master vm WHERE vm.code_key = ${codeKeyOf(vendorCodeSql)})`;
 }
 
 /**
@@ -92,28 +101,41 @@ export function vendorSupplyType(vendorCodeSql) {
 }
 
 /**
- * All three lookups as select-list entries, for the vendor code in
+ * All four lookups as select-list entries, for the vendor code in
  * `vendorCodeSql`, named as vendorFields reads them. The one thing a GRN query
  * adds to carry the four columns.
  */
 export function vendorColumns(vendorCodeSql) {
   return `${vendorMsmeNo(vendorCodeSql)} AS vendor_msme_no,
+         ${vendorMsmeStatus(vendorCodeSql)} AS vendor_msme_status,
          ${vendorInter(vendorCodeSql)} AS vendor_inter,
          ${vendorSupplyType(vendorCodeSql)} AS vendor_supply_type`;
 }
 
 /**
- * What the two MSME columns say, from the lookup's value.
- *
- * MSME Status is MSME when the Vendor Master has a number for the vendor and
- * Non-MSME when it has the vendor without one. A vendor it has no row for gets
- * null for both -- that says nothing either way, and calling it Non-MSME
- * would be a claim the data does not make.
+ * The MSME Statuses as vendor_master.msme_status stores them and the MSME
+ * dropdown sends them, with how each reads -- the Status column of Accounts'
+ * "MSME - category" table.
  */
-export function msmeFields(value) {
+export const MSME_STATUS_LABELS = {
+  ELIGIBLE: 'MSME - Eligible',
+  NOT_ELIGIBLE: 'MSME - Not Eligible',
+  NON_MSME: 'Non-MSME',
+};
+
+/**
+ * What the two MSME columns say, from the two lookups' values.
+ *
+ * MSME No is the number, when the vendor has one. MSME Status goes by the
+ * vendor's ENTERPRISE_TYPE and ENTERPRISE_ACTIVITY alone, not by the number.
+ * A vendor the Vendor Master has no row for gets null for both -- that says
+ * nothing either way, and calling it Non-MSME would be a claim the data does
+ * not make.
+ */
+export function msmeFields(msmeNo, msmeStatus) {
   return {
-    msmeNo: value || null,
-    msmeStatus: value == null ? null : value ? 'MSME' : 'Non-MSME',
+    msmeNo: msmeNo || null,
+    msmeStatus: MSME_STATUS_LABELS[msmeStatus] ?? null,
   };
 }
 
@@ -128,28 +150,42 @@ const SUPPLY_TYPE_LABELS = { REGULAR: 'Regular', STENTS: 'Stents' };
  */
 export function vendorFields(r) {
   return {
-    ...msmeFields(r.vendor_msme_no),
+    ...msmeFields(r.vendor_msme_no, r.vendor_msme_status),
     inter: INTER_LABELS[r.vendor_inter] ?? null,
     supplyType: SUPPLY_TYPE_LABELS[r.vendor_supply_type] ?? null,
   };
 }
 
 /**
+ * The MSME dropdown's choice as the request carries it (`msme`), as one of
+ * MSME_STATUS_LABELS' keys -- or null for anything else, which is every
+ * vendor. Shared with the Vendor Master screen's own dropdown
+ * (routes/vendorMaster.js).
+ */
+export function msmeChoice(value) {
+  const wanted = String(value ?? '').trim().toUpperCase();
+  return Object.hasOwn(MSME_STATUS_LABELS, wanted) ? wanted : null;
+}
+
+/**
  * The MSME dropdown on every GRN screen, as a WHERE clause -- or null for
  * every vendor.
  *
- * `value` is the dropdown's choice as the request carries it: 'MSME' or
- * 'NON_MSME'; anything else narrows nothing. It asks exactly what the MSME
- * Status column answers, off the same lookup, so the rows it keeps are the rows
- * that column labels MSME or Non-MSME. A vendor the Vendor Master has no row
- * for is neither, and so is in neither choice -- only in "All vendors".
+ * `value` is the dropdown's choice as the request carries it (see msmeChoice):
+ * ELIGIBLE, NOT_ELIGIBLE or NON_MSME. It asks exactly what the MSME Status
+ * column answers, off the same stored status, so the rows it keeps are the rows
+ * that column labels so. A vendor the Vendor Master has no row for has no
+ * status, and so is in no choice -- only in "All vendors".
  *
- * No parameter to push: both halves compare against a constant.
+ * EXISTS rather than comparing the scalar lookup, for the planner's estimate --
+ * see supplyTypeFilter below. No parameter to push: the value is one of a
+ * closed set, checked above.
  */
 export function msmeFilter(value, vendorCodeSql) {
-  if (value === 'MSME') return `${vendorMsmeNo(vendorCodeSql)} <> ''`;
-  if (value === 'NON_MSME') return `${vendorMsmeNo(vendorCodeSql)} = ''`;
-  return null;
+  const wanted = msmeChoice(value);
+  if (!wanted) return null;
+  return `EXISTS (SELECT 1 FROM vendor_master vms
+                   WHERE vms.code_key = ${codeKeyOf(vendorCodeSql)} AND vms.msme_status = '${wanted}')`;
 }
 
 /**

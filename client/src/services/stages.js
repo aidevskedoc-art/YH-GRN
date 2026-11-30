@@ -292,3 +292,44 @@ export function spanLabel(span) {
 export function spanDays(row, span) {
   return daysBetween(row[span.from], row[span.to]);
 }
+
+/**
+ * The GRN age screen's day-range tabs, shown while exactly one span is picked:
+ * how many days that span took, in whole days with both ends included. A count
+ * below nought or a missing date falls in none of them.
+ *
+ * The server counts the tabs and narrows the rows by the same bounds
+ * (AGE_BUCKETS in server/src/services/turnaround.js), over every page; the
+ * export narrows a range's sheet here, by ageBucketOf. Kept in step by hand.
+ *
+ * `tone` is the card colour: green to 60 days, amber to 180, red beyond.
+ */
+export const AGE_BUCKETS = [
+  { key: '0-30', label: '0–30 days', min: 0, max: 30, tone: 'valid' },
+  { key: '31-60', label: '31–60 days', min: 31, max: 60, tone: 'valid' },
+  { key: '61-90', label: '61–90 days', min: 61, max: 90, tone: 'pending' },
+  { key: '91-180', label: '91–180 days', min: 91, max: 180, tone: 'pending' },
+  { key: '181-365', label: '181–365 days', min: 181, max: 365, tone: 'gap' },
+  { key: 'over-365', label: 'Above 365 days', min: 366, max: Infinity, tone: 'gap' },
+];
+
+/** Which range a day count falls in, by its key -- or null for none. */
+export function ageBucketOf(days) {
+  if (days === null || days === undefined || days < 0) return null;
+  return AGE_BUCKETS.find((bucket) => days >= bucket.min && days <= bucket.max)?.key ?? null;
+}
+
+/** A range's tab and sheet name, by its key. */
+export function ageBucketLabel(key) {
+  return AGE_BUCKETS.find((bucket) => bucket.key === key)?.label ?? key;
+}
+
+/**
+ * The one span the day-range tabs measure: the span picked, while exactly one
+ * is that `chain` can measure -- or null, with none or several, when the tabs
+ * are hidden.
+ */
+export function ageTabSpan(chain, spans = []) {
+  const measurable = spansIn(chain, spans);
+  return measurable.length === 1 ? measurable[0] : null;
+}

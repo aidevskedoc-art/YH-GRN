@@ -5,28 +5,58 @@ import { useAuth } from '../context/AuthContext.jsx';
 import PageSizeSelect, { usePageSize } from '../components/PageSize.jsx';
 import {
   AccountsStagePicker,
+  AgeingDays,
+  BpadAgeDays,
+  bpadAgeHeaderTitle,
+  ChequeDetailsDialog,
+  ChequeHistoryHint,
   ForwardDetailsDialog,
   formatAmount,
   formatAmountOrDash,
   formatDate,
+  GrnStoreAgeDays,
+  grnStoreAgeHeaderTitle,
+  NotIntegratedAgeDays,
+  notIntegratedAgeHeaderTitle,
   RowStatus,
+  SortableTh,
 } from '../components/ResultsTable.jsx';
 import { useConfirm } from '../components/ConfirmDialog.jsx';
-import { IconArrowRight, IconCheck, IconSend, IconTrash, IconUndo, IconX } from '../components/icons.jsx';
+import { IconArrowRight, IconCheck, IconPencil, IconSend, IconTrash, IconUndo, IconX } from '../components/icons.jsx';
 import BackButton, { useSectionTrail } from '../components/BackButton.jsx';
-import LocationFilter from '../components/LocationFilter.jsx';
+import LocationFilter, { allLocations, locationsText } from '../components/LocationFilter.jsx';
 import MsmeFilter from '../components/MsmeFilter.jsx';
 import PairCard from '../components/PairCard.jsx';
+import ClearanceCard from '../components/ClearanceCard.jsx';
 import TurnaroundView from '../components/TurnaroundView.jsx';
 import VendorCells, { VENDOR_CELL_COUNT } from '../components/VendorCells.jsx';
 import ViewModeRadios from '../components/ViewModeRadios.jsx';
+import ExportMenu, { keyedSheets, pickedItems } from '../components/ExportMenu.jsx';
 import Loading from '../components/Loading.jsx';
+import TableFrame from '../components/TableFrame.jsx';
 import { chequeNotRequired, chequePrepared, paymentNotRequired } from '../services/cheque.js';
 import { expandCheques } from '../services/chequeGroups.js';
 import { awaitsAccounts, stepsOnIn } from '../services/csdSteps.js';
-import { exportPharmacySection, turnaroundColumns, turnaroundSheetRows } from '../services/exporter.js';
+import {
+  ageingDays,
+  asBpadAgeRow,
+  bpadAgeDays,
+  grnStoreAgeDays,
+  nextAgeSort,
+  notIntegratedAgeDays,
+  todayIso,
+} from '../services/ageing.js';
+import {
+  exportPharmacySection,
+  inAgeRange,
+  isGrnStoreSheet,
+  isPendingBpadSheet,
+  NO_CHEQUE_PROGRESS,
+  turnaroundColumns,
+  turnaroundSheetRows,
+} from '../services/exporter.js';
 import { singlePress } from '../services/press.js';
-import { PHARMACY_CHAIN, chainFor, spanLabel, spansIn } from '../services/stages.js';
+import { PHARMACY_CHAIN, ageBucketLabel, ageTabSpan, chainFor, spanLabel, spansIn } from '../services/stages.js';
 import {
   ACCOUNTS_CHEQUE_VIEW,
   ACCOUNTS_GRN_VIEW,
@@ -40,6 +70,10 @@ import {
   CHEQUE_NOT_PREPARED_ROW,
   CHEQUE_NOT_PREPARED_TAB,
   CHEQUE_NOT_PREPARED_VIEW,
+  CHEQUE_PREPARED_ROW,
+  CHEQUE_PREPARED_TAB,
+  CHEQUE_PREPARED_VIEW,
+  CLEARANCE_CARDS,
   CSD_CARDS,
   IN_BPAD,
   MISSING,
@@ -50,6 +84,7 @@ import {
   TURNAROUND,
   TURNAROUND_TAB,
   VALID,
+  accountsSectionTab,
   actionFilterOptions,
   actionLabel,
   bulkCategory as bulkCategoryOf,
@@ -61,6 +96,7 @@ import {
   csdCardFigures,
   csdCardShown,
   deptLabel,
+  headCardFigures,
   isAccountsDept,
   isAccountsFromDay,
   isAccountsSection,
@@ -81,9 +117,10 @@ import { OP_PHARMACY_LABELS, opPharmacyGrant, opPharmacyPath } from '../services
  * for the pharmacy uploads.
  *
  * The same pages, section for section. Pharmacy Results has the View dropdown
- * choosing between Total GRNS, BPAD, Accounts, Cheque Not Prepared, Pending
- * GRNS and the GRN age view; Ph-Accounts (`desk="accounts"`) is that page with
- * the three Accounts views only, as the hospitals' Accounts Department is.
+ * choosing between Total GRNS, BPAD, Accounts, Cheque Prepared, Cheque Not
+ * Prepared, Pending GRNS and the GRN age view; Ph-Accounts (`desk="accounts"`)
+ * is that page with the Accounts views only, as the hospitals' Accounts
+ * Department is.
  * Each view has its own row of cards and its own filters; Accounts has the
  * GRNs / Cheques switch; the Location dropdown, the MSME dropdown and the
  * search box are the page's scope; and a GRN that has reached accounts can be
@@ -114,10 +151,17 @@ import { OP_PHARMACY_LABELS, opPharmacyGrant, opPharmacyPath } from '../services
  * number alone as the hospital table does throughout. A cheque likewise is its
  * number within its unit.
  *
- * What the hospital pages have and this does not: the Ageing column and its
- * "as of" date. The GRN age view is here from the GRN onward -- a pharmacy
- * purchase has no PR, PO or security step -- with each date read from the
- * pharmacy file that has it (PH_TURNAROUND_TAB below).
+ * The ageing columns are the hospital pages' too, read and sorted the same
+ * way: Ageing on the Accounts views, Age from GRN Date on BPAD, Pending GRNs at
+ * BPAD and Pending GRNs at GRN Store, all counting to the one "as of" date in
+ * the toolbar, which Stale counts to as well. With one date read from another
+ * file: the pharmacies' Vendor Age report has no BillHandOverToAcc, so Ageing
+ * counts from the BPAD bill status's Accounts Received Date -- the day BPAD
+ * put the bill at Accounts, which the GRN age view reads as the day it reached
+ * Accounts too, and which the server hands over as the row's billHandoverToAcc.
+ * The GRN age view is here from the GRN onward -- a pharmacy purchase has no
+ * PR, PO or security step -- with each date read from the pharmacy file that
+ * has it (PH_TURNAROUND_TAB below).
  */
 
 const SEARCH_DELAY_MS = 300;
@@ -168,13 +212,22 @@ const OWN_TITLES = {
 
 const DESKS = {
   results: {
-    tabs: [TOTAL_TAB, BPAD_TAB, PH_ACCOUNTS_TAB, CHEQUE_NOT_PREPARED_TAB, PENDING_TAB, HELD_TAB, PH_TURNAROUND_TAB],
+    tabs: [
+      TOTAL_TAB,
+      BPAD_TAB,
+      PH_ACCOUNTS_TAB,
+      CHEQUE_PREPARED_TAB,
+      CHEQUE_NOT_PREPARED_TAB,
+      PENDING_TAB,
+      HELD_TAB,
+      PH_TURNAROUND_TAB,
+    ],
     home: ALL_GRNS,
     // The four counts stand over the GRN age view here, as on the hospital page.
     ageCards: [ALL_GRNS, BPAD, VALID, 'PENDING'],
   },
   accounts: {
-    tabs: [PH_ACCOUNTS_TAB, CHEQUE_NOT_PREPARED_TAB, HELD_TAB, PH_TURNAROUND_TAB],
+    tabs: [PH_ACCOUNTS_TAB, CHEQUE_PREPARED_TAB, CHEQUE_NOT_PREPARED_TAB, HELD_TAB, PH_TURNAROUND_TAB],
     home: VALID,
     ageCards: [],
   },
@@ -186,19 +239,13 @@ const MATCH_FILTERS = [
   { value: VALID, label: 'Moved to accounts' },
 ];
 
-/**
- * The Status values a row per cheque can never show: each is a bill with no
- * cheque drawn up, and the Cheques view lists cheques. While one of them is
- * chosen the Accounts table is read by GRN whatever the switch says, rather
- * than narrowed to a table that is empty by definition.
+/*
+ * NO_CHEQUE_PROGRESS (services/exporter.js, shared with the hospitals' export):
+ * the Status values a row per cheque can never show -- each a bill with no
+ * cheque drawn up, a cash bill among them. While one of them is chosen the
+ * Accounts table is read by GRN whatever the switch says, rather than narrowed
+ * to a table that is empty by definition.
  */
-const NO_CHEQUE_PROGRESS = new Set([
-  'CHEQUE_NOT_PREPARED',
-  'CHEQUE_NOT_REQUIRED',
-  'PAYMENT_NOT_REQUIRED',
-  // A cash bill: no cheque, so no row on the Cheques view either.
-  'CASH_PAYMENT',
-]);
 
 /**
  * Cash Payments: every cash purchase in Accounts -- Purchase Type Cash, with
@@ -246,13 +293,16 @@ const CARDS_FOR = {
   [ALL_GRNS]: [ALL_GRNS, MISSING, BPAD, 'PENDING'],
   PENDING: ['PENDING'],
   [VALID]: PH_ACCOUNTS_ROW,
+  // Its own count, then Cheque Cleared, Uncleared and Stale. Cash Payments
+  // stays on the Accounts row: a cash bill has no cheque to clear.
+  [CHEQUE_PREPARED_VIEW]: CHEQUE_PREPARED_ROW,
   [CHEQUE_NOT_PREPARED_VIEW]: CHEQUE_NOT_PREPARED_ROW,
   [BPAD]: [],
   [HELD_TAB.status]: [],
 };
 
 const CARD_BY_ID = Object.fromEntries([
-  ...[TOTAL_TAB, BPAD_TAB, PH_ACCOUNTS_TAB, CHEQUE_NOT_PREPARED_TAB, PENDING_TAB].map((tab) => [
+  ...[TOTAL_TAB, BPAD_TAB, PH_ACCOUNTS_TAB, CHEQUE_PREPARED_TAB, CHEQUE_NOT_PREPARED_TAB, PENDING_TAB].map((tab) => [
     tab.status,
     { kind: 'bucket', ...tab },
   ]),
@@ -264,6 +314,8 @@ const CARD_BY_ID = Object.fromEntries([
   [ACCOUNTS_RECEIVED_CARD.progress, { kind: 'progress', ...ACCOUNTS_RECEIVED_CARD }],
   [MISSING, { kind: 'missing', label: 'Pending GRNs at GRN Store' }],
   ...SUPPLY_TYPE_CARDS.map((card) => [card.id, { kind: 'supplyType', ...card }]),
+  // The Cheque Prepared section's Cheque Cleared / Uncleared / Stale cards.
+  ...CLEARANCE_CARDS.map((card) => [card.id, { kind: 'clearance', ...card }]),
 ]);
 
 /** The two destinations a GRN in accounts can be sent to. */
@@ -358,11 +410,35 @@ const ACCOUNTS_EXPORT = [
   { key: 'csdStage', label: 'CSD Status' },
   { key: 'recordsLabel', label: 'Records' },
 ];
+/**
+ * The Accounts sheets' Ageing, as the table has it: the date it counts from --
+ * the BPAD bill status's Accounts Received Date, these rows' billHandoverToAcc
+ * -- then the days, and what they run to (the cheque date, or the "as of" date
+ * picked on screen), worked out in loadSheet by the table's own rule. The
+ * hospital sheets' AGEING_COLUMNS (services/exporter.js), with the date headed
+ * as this page heads it. After the account the cheque is drawn on, as there.
+ */
+const AGEING_EXPORT = [
+  { key: 'billHandoverToAcc', label: 'Accounts Received Date', date: true },
+  { key: 'ageingDays', label: 'Ageing (days)', integer: true },
+  { key: 'ageingTo', label: 'Ageing To' },
+];
+const withAgeing = (columns) => columns.flatMap((c) => (c.key === 'accountNo' ? [c, ...AGEING_EXPORT] : [c]));
+/** Age from GRN Date, on the BPAD, Pending GRNs at BPAD and GRN Store sheets -- worked out in loadSheet. */
+const AGE_FROM_GRN_EXPORT = { key: 'ageing', label: 'Age from GRN Date', integer: true };
 const EXPORT_COLUMNS = {
   [ALL_GRNS]: [{ key: 'status', label: 'Status' }, ...GRN_EXPORT, ...ACCOUNTS_EXPORT, ...BPAD_ANSWER_EXPORT],
+  // The Pending GRNs at GRN Store card's sheet: Total GRNS' columns with Age
+  // from GRN Date after the GRN Amount, where the table adds it.
+  grnStore: [{ key: 'status', label: 'Status' }, ...GRN_EXPORT, ...ACCOUNTS_EXPORT, ...BPAD_ANSWER_EXPORT].flatMap(
+    (c) => (c.key === 'totalAmount' ? [c, AGE_FROM_GRN_EXPORT] : [c]),
+  ),
   PENDING: [...GRN_EXPORT, { key: 'divisionCode', label: 'Division' }, ...BPAD_ANSWER_EXPORT],
-  [VALID]: [...GRN_EXPORT, ...ACCOUNTS_EXPORT],
-  cheque: [
+  // The Pending GRNs at BPAD sheets (isPendingBpadSheet): with Age from GRN
+  // Date after the BPAD dates, as the table has it.
+  pendingBpad: [...GRN_EXPORT, { key: 'divisionCode', label: 'Division' }, ...BPAD_ANSWER_EXPORT, AGE_FROM_GRN_EXPORT],
+  [VALID]: [...GRN_EXPORT, ...withAgeing(ACCOUNTS_EXPORT)],
+  cheque: withAgeing([
     { key: 'divisionCode', label: 'Division' },
     { key: 'chequeNo', label: 'Cheque No' },
     { key: 'chequeGrnCount', label: 'GRNs', integer: true },
@@ -378,7 +454,7 @@ const EXPORT_COLUMNS = {
     { key: 'chequeClearedOn', label: 'Cleared On', date: true },
     { key: 'csdStage', label: 'CSD Status' },
     { key: 'recordsLabel', label: 'Records' },
-  ],
+  ]),
   [BPAD]: [
     { key: 'branchDivisionCode', label: 'Division' },
     { key: 'unitName', label: 'Unit' },
@@ -398,9 +474,19 @@ const EXPORT_COLUMNS = {
     { key: 'accountsReceivedDate', label: 'Accounts Received Date', date: true },
     { key: 'pendingWithUser', label: 'Pending With User/Status' },
     { key: 'pendReason', label: 'Pend.Reason/Pend Dept' },
+    AGE_FROM_GRN_EXPORT,
     { key: 'bpadRemarks', label: 'Remarks' },
   ],
 };
+/**
+ * The Not Integrated in Accounts card's sheet: the BPAD view's columns, with
+ * Ageing in place of Age from GRN Date -- from the Accounts Received Date to
+ * the as-of date picked on screen, worked out in loadSheet -- as the table
+ * heads it while that card is pressed.
+ */
+const NOT_INTEGRATED_EXPORT = EXPORT_COLUMNS[BPAD].map((c) =>
+  c === AGE_FROM_GRN_EXPORT ? { ...c, label: 'Ageing' } : c,
+);
 
 /**
  * Whether the GRN has reached accounts -- the hospital table's Match cell.
@@ -467,9 +553,10 @@ function MatchState({ row }) {
  * and `filed` are the row's own, or the page's word that a send has just
  * landed and the reload has not (isSent, isFiled). `stepsOn` is OP Pharmacy's
  * CSD steps switch as the row was answered under it (rowsStepsOn on the page),
- * on unless said -- RowStatus says what it changes.
+ * on unless said -- RowStatus says what it changes. `asOf` is the page's "as
+ * of" date, which Stale counts a cheque's age to.
  */
-function StatusCell({ row, sent = row.csdSent, filed = row.recordsSent, stepsOn = true }) {
+function StatusCell({ row, sent = row.csdSent, filed = row.recordsSent, stepsOn = true, asOf = todayIso() }) {
   if (row.status === 'PENDING' && !sent && !filed) return dash;
   return (
     <RowStatus
@@ -488,6 +575,11 @@ function StatusCell({ row, sent = row.csdSent, filed = row.recordsSent, stepsOn 
       priorRejection={row.priorRejection}
       filed={filed}
       clearedOn={row.chequeClearedOn}
+      /* Stale counts to the "as of" date, as the Ageing does. */
+      chqDate={row.chqDate}
+      asOf={asOf}
+      chequeStatus={row.chequeStatus}
+      cashPayment={row.cashPayment}
       stepsOn={stepsOn}
     />
   );
@@ -629,6 +721,23 @@ export default function PharmacyResults({ desk = 'results' }) {
   // (canDeleteHandover); `csdOn` and `noteCsdSteps` are the session's view of
   // that switch, and how it is told what this page's answers say of it.
   const { can, isAdmin, csdOn, noteCsdSteps } = useAuth();
+  // The pencil on the cheque columns, for an account holding Ph-Edit cheque
+  // details: on the Accounts rows wherever they are listed -- Ph-Accounts and
+  // Pharmacy Results alike, which draw them with the same accountsTable -- and
+  // only on a GRN whose cheque is prepared (chequeEditable below). The Total
+  // GRNS table has no cheque columns to edit.
+  const canEditCheque = can('ph-accounts-cheque-edit');
+  // Whether a row is one the Cheque Prepared card counts: a cheque detail on
+  // file (chequePrepared) and not a cash bill, which the Cash Payments card
+  // has instead -- PROGRESS.CHEQUE_PREPARED in routes/phResults.js, which
+  // routes/phAgeing.js holds a save to as well. With an ageing row to write to.
+  const chequeEditable = (row) =>
+    canEditCheque && Boolean(row.ageingId) && chequePrepared(row) === true && !row.cashPayment;
+  // A cash purchase, by its Purchase Type folded as the server folds it
+  // (folded in services/phIngest.js: capitals, letters and digits only). Such a
+  // bill stays Cheque Prepared only while it has a Cheque No, so the dialog
+  // keeps that field filled (keepChequeNo).
+  const cashPurchase = (row) => String(row.purchaseType ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '') === 'CASH';
   const { tabs: TABS, home: HOME, ageCards } = DESKS[desk] ?? DESKS.results;
 
   const [summary, setSummary] = useState(null);
@@ -642,19 +751,31 @@ export default function PharmacyResults({ desk = 'results' }) {
   const [action, setAction] = useState('');
   // How the Accounts table is read: a row per GRN, or a row per cheque.
   const [accountsView, setAccountsView] = useState(ACCOUNTS_GRN_VIEW);
-  // Accounts only, and not while the rows asked for are bills with no cheque
-  // -- see NO_CHEQUE_PROGRESS. The Cheque Not Prepared section is always by GRN.
-  const chequeViewApplies = status === VALID && !NO_CHEQUE_PROGRESS.has(progress);
+  // The Cheque Prepared section, opened from its card on the Accounts row.
+  const inChequePrepared = status === CHEQUE_PREPARED_VIEW;
+  // Accounts and its Cheque Prepared section only, and not while the rows
+  // asked for are bills with no cheque -- see NO_CHEQUE_PROGRESS. The Cheque
+  // Not Prepared section is always by GRN.
+  const chequeViewApplies = (status === VALID || inChequePrepared) && !NO_CHEQUE_PROGRESS.has(progress);
   const byCheque = chequeViewApplies && accountsView === ACCOUNTS_CHEQUE_VIEW;
   // The Cheque Not Prepared section, opened from its card on the Accounts row,
   // and which Supply Type its cards have narrowed it to.
   const inChequeNotPrepared = status === CHEQUE_NOT_PREPARED_VIEW;
   const [supplyType, setSupplyType] = useState('');
+  // Which of the Cheque Prepared section's cards it is narrowed to --
+  // CLEARED, UNCLEARED, STALE (see CLEARANCE_CARDS) -- or '' for all of it.
+  // Cleared on the way out, as the Supply Type is.
+  const [clearance, setClearance] = useState('');
+  // Those cards' figures, `{ CLEARED, UNCLEARED, STALE }` each `{ count,
+  // cheques, amount }` -- asked for apart from the summary, since Stale and
+  // Uncleared count to the "Ageing as of" date. Null until the first answer.
+  const [clearanceFigures, setClearanceFigures] = useState(null);
   // Which half of Total GRNS is showing, or '' for both.
   const [matchFilter, setMatchFilter] = useState('');
-  // One branch, by its Unit name, and MSME or Non-MSME vendors -- the page's
-  // scope with the search: every view, card, count and export follows them.
-  const [location, setLocation] = useState('');
+  // The branches ticked in the Location picker, by their Unit names ([] for
+  // every one), and MSME or Non-MSME vendors -- the page's scope with the
+  // search: every view, card, count and export follows them.
+  const [location, setLocation] = useState([]);
   const [msme, setMsme] = useState('');
   // The BPAD view's own narrowing: one desk, or the Not Integrated card's
   // bills from a date -- never both.
@@ -666,6 +787,21 @@ export default function PharmacyResults({ desk = 'results' }) {
   // Which stretches of the process the GRN age view measures; here rather than
   // in the view, as on the hospital page.
   const [spans, setSpans] = useState([]);
+  // The GRN age view's day-range tab pressed, or '' for every row -- as on the
+  // hospital page; see TurnaroundView.
+  const [ageBucket, setAgeBucket] = useState('');
+  // The day the ageing columns count to -- the toolbar's "Ageing as of" date
+  // on the Accounts views ("Age as of" on BPAD and the pending views), today
+  // until changed. A bill with no cheque yet counts its Ageing to it, a bill
+  // still at Stores or at the GRN store its Age from GRN Date, and the Status
+  // column's Stale a cheque's age. The table and the export both read it; see
+  // services/ageing.js. One date for the page, as on the hospital page.
+  const [ageingAsOf, setAgeingAsOf] = useState(todayIso);
+  // The table's sort by an ageing column, `{ key, dir }` -- pressing the
+  // column's header sets it (see nextAgeSort) -- or null for the table's usual
+  // order. Applied only while its column is on screen (activeAgeSort below),
+  // and cleared on the way to another view, as the view's filters are.
+  const [ageSort, setAgeSort] = useState(null);
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = usePageSize();
@@ -687,6 +823,8 @@ export default function PharmacyResults({ desk = 'results' }) {
   const [forwardFormRow, setForwardFormRow] = useState(null);
   const [forwardFormTo, setForwardFormTo] = useState(null);
   const [forwardFormError, setForwardFormError] = useState('');
+  // The Edit cheque details dialog: which GRN-view row it is open for, or null.
+  const [chequeFormRow, setChequeFormRow] = useState(null);
   // The rows sent to CSD or filed to Records since the table was last loaded,
   // by row id. Whether a GRN is sent is the server's answer, on the row; these
   // only bridge the gap between a send landing and the reload that shows it,
@@ -710,6 +848,7 @@ export default function PharmacyResults({ desk = 'results' }) {
   // the filters can change faster than the server replies.
   const summaryRequest = useRef(0);
   const rowsRequest = useRef(0);
+  const clearanceRequest = useRef(0);
 
   const loadSummary = useCallback(() => {
     const mine = ++summaryRequest.current;
@@ -718,6 +857,28 @@ export default function PharmacyResults({ desk = 'results' }) {
       .then((answer) => mine === summaryRequest.current && setSummary(answer))
       .catch((err) => mine === summaryRequest.current && setError(err.message));
   }, [q, location, msme]);
+
+  // The Cheque Prepared section's cards -- Cheque Cleared, Uncleared, Stale --
+  // only while it shows: counted to the "Ageing as of" date, which nothing in
+  // the summary is, so moving the date asks for these again and not for the
+  // whole summary. Read again with the rest after an action or a cheque edit
+  // (refresh below), either of which can move a GRN between the cards.
+  const loadClearance = useCallback(() => {
+    // Out of the section, the figures are let go of, and an answer still on
+    // its way is dropped (the counter moves on): opened again -- perhaps for
+    // another branch or date -- the cards read "…" until their own answer
+    // lands, rather than the last visit's numbers.
+    if (!inChequePrepared) {
+      clearanceRequest.current += 1;
+      setClearanceFigures(null);
+      return;
+    }
+    const mine = ++clearanceRequest.current;
+    api
+      .phChequeClearance({ q, location, msme, asOf: ageingAsOf })
+      .then(({ clearance: figures }) => mine === clearanceRequest.current && setClearanceFigures(figures))
+      .catch((err) => mine === clearanceRequest.current && setError(err.message));
+  }, [inChequePrepared, q, location, msme, ageingAsOf]);
 
   const s = summary?.summary;
   const uploads = summary?.uploads;
@@ -750,14 +911,60 @@ export default function PharmacyResults({ desk = 'results' }) {
   // Total GRNS with its filter set, where the view decides the layout and the
   // filter the population.
   const rowStatus = status === ALL_GRNS && matchFilter ? matchFilter : status;
-  // What the API is asked for: the same, but the Cheque Not Prepared section
-  // is no status of the server's -- it is the Accounts rows its card selects.
-  const apiStatus = inChequeNotPrepared ? CHEQUE_NOT_PREPARED_TAB.rowStatus : rowStatus;
-  const apiProgress = inChequeNotPrepared ? CHEQUE_NOT_PREPARED_TAB.progress : progress;
+  // What the API is asked for: the same, but the Cheque Prepared and Cheque
+  // Not Prepared sections are no status of the server's -- each is the
+  // Accounts rows its card selects.
+  const sectionTab = accountsSectionTab(status);
+  const apiStatus = sectionTab ? sectionTab.rowStatus : rowStatus;
+  const apiProgress = sectionTab ? sectionTab.progress : progress;
   const apiDept = pendingDept || (rowStatus === 'PENDING' && registerOnFile ? IN_BPAD : '');
   // The pending rows carry the status's desk and received dates once one is
-  // on file to have them.
+  // on file to have them -- with Age from GRN Date by the BPAD view's rule.
   const showPendingBpad = status === 'PENDING' && registerOnFile;
+  // And the Pending GRNs at GRN Store rows -- Total GRNS narrowed by that card.
+  // The status has no entry for them, so no desk or received date to stop at:
+  // Age from GRN Date counts to the "Age as of" date, as a bill still at
+  // Stores does.
+  const showGrnStoreAge = status === ALL_GRNS && pendingDept === NOT_IN_BPAD;
+  // And Total GRNS narrowed to its pending half -- "Pending at BPAD" in its
+  // dropdown, a BPAD status being on file -- which lists the Pending GRNs at
+  // BPAD rows in this view's own layout: with their Age from GRN Date by the
+  // BPAD rule, as the hospital page shows it on the same rows.
+  const showTotalPendingAge = status === ALL_GRNS && rowStatus === 'PENDING' && registerOnFile && !showGrnStoreAge;
+  // Which "as of" the toolbar's date picker is, where it shows: the Age from
+  // GRN Date's on BPAD, Pending GRNs at BPAD and the GRN Store, the Ageing's on
+  // the Accounts views -- and on BPAD with the Not Integrated in Accounts card
+  // pressed, the Ageing its bills count from the Accounts Received Date.
+  const bpadAgeShown = status === BPAD || showPendingBpad || showTotalPendingAge;
+  const notIntegratedAgeShown = status === BPAD && notIntegrated;
+  const ageAsOf = notIntegratedAgeShown ? 'notIntegrated' : bpadAgeShown ? 'bpad' : showGrnStoreAge ? 'store' : 'accounts';
+  const showAgeAsOf = isAccountsSection(status) || bpadAgeShown || showGrnStoreAge;
+  // Which ageing column the table shows, by the key the server sorts it under
+  // -- Ageing on the Accounts views, Age from GRN Date on BPAD, Pending GRNs at
+  // BPAD and the GRN Store, the Not Integrated card's Ageing on its BPAD rows
+  // -- or '' for none.
+  const ageColumn = isAccountsSection(status)
+    ? 'ageing'
+    : notIntegratedAgeShown
+      ? 'notIntegratedAge'
+      : bpadAgeShown
+        ? 'bpadAge'
+        : showGrnStoreAge
+          ? 'storeAge'
+          : '';
+  // The sort in force: the one pressed, while its column is on screen. Sent
+  // with the "as of" date the column counts to, so the server orders every
+  // page by the figures shown -- and asks again when that date moves.
+  const activeAgeSort = ageSort && ageSort.key === ageColumn ? ageSort : null;
+  const ageSortKey = activeAgeSort?.key ?? '';
+  const ageSortDir = activeAgeSort?.dir ?? '';
+  // The date sent with the rows, only where the answer hangs on it: the sort's,
+  // and what the Cheque Prepared section's Stale or Uncleared card, pressed,
+  // counts to. Nowhere else does the server read it -- the Ageing column and
+  // the Status pills are worked out here -- so moving the "Ageing as of" date
+  // elsewhere neither asks again nor lets go of a Select multiple selection.
+  const datedClearance = inChequePrepared && (clearance === 'STALE' || clearance === 'UNCLEARED');
+  const rowsAsOf = activeAgeSort || datedClearance ? ageingAsOf : '';
 
   const loadRows = useCallback(() => {
     const mine = ++rowsRequest.current;
@@ -774,7 +981,12 @@ export default function PharmacyResults({ desk = 'results' }) {
         ? // The date always: the Not Integrated card counts from it whether or
           // not the card is pressed. The server narrows the ROWS by it only
           // while they are that card's.
-          api.phBpad({ q, location, msme, dept, notIntegrated, accountsFrom, page, pageSize })
+          api.phBpad({
+            q, location, msme, dept, notIntegrated, accountsFrom, page, pageSize,
+            // Age from GRN Date, or the Not Integrated card's Ageing, pressed
+            // -- to the "Age as of" date.
+            sort: ageSortKey, sortDir: ageSortDir, asOf: rowsAsOf,
+          })
         : api.phResults({
             status: apiStatus,
             progress: apiProgress,
@@ -783,17 +995,29 @@ export default function PharmacyResults({ desk = 'results' }) {
             actionCounts: isAccountsSection(status),
             dept: apiDept,
             supplyType: inChequeNotPrepared ? supplyType : undefined,
+            // Cheque Cleared, Uncleared or Stale, inside the Cheque Prepared section.
+            clearance: inChequePrepared ? clearance : undefined,
             q,
             location,
             msme,
             view: byCheque ? ACCOUNTS_CHEQUE_VIEW : undefined,
             page,
             pageSize,
+            // An ageing column's header, pressed -- see activeAgeSort.
+            sort: ageSortKey,
+            sortDir: ageSortDir,
+            // What a sorted ageing column counts to, and on the Accounts views
+            // what the Cheque Prepared section's Stale and Uncleared count to:
+            // the "Ageing as of" date, as the Status column counts it.
+            asOf: rowsAsOf || undefined,
           });
     asked
       .then((answer) => {
         if (!latest()) return;
-        setData({ ...answer, view: status, byCheque });
+        // With whether BPAD rows are the Not Integrated card's, which decides
+        // that table's age column: the register's rows still on screen while
+        // the card's are on their way keep their own Age from GRN Date.
+        setData({ ...answer, view: status, byCheque, notIntegratedRows: status === BPAD && notIntegrated });
         // These rows were asked for after every send so far had landed (a
         // send's own reload is the latest request), so they say what was sent.
         setJustSent((prev) => (prev.size > 0 ? new Set() : prev));
@@ -805,8 +1029,9 @@ export default function PharmacyResults({ desk = 'results' }) {
       .catch((err) => latest() && setError(err.message))
       .finally(() => latest() && setLoading(false));
   }, [
-    status, apiStatus, apiProgress, action, apiDept, inChequeNotPrepared, supplyType, q, location, msme,
-    byCheque, dept, notIntegrated, accountsFrom, page, pageSize,
+    status, apiStatus, apiProgress, action, apiDept, inChequeNotPrepared, supplyType, inChequePrepared, clearance,
+    q, location, msme, byCheque, dept, notIntegrated, accountsFrom, page, pageSize, ageSortKey, ageSortDir,
+    rowsAsOf,
   ]);
 
   // The summary again when the session's view of OP Pharmacy's CSD steps
@@ -816,6 +1041,7 @@ export default function PharmacyResults({ desk = 'results' }) {
   // follow the switch at once rather than at the next filter.
   useEffect(loadSummary, [loadSummary, csdOn.pharmacy]);
   useEffect(loadRows, [loadRows, csdOn.pharmacy]);
+  useEffect(loadClearance, [loadClearance]);
 
   // What each answer says of that switch, told to the session, which is what
   // the sidebar goes by: this is how it hears of a switch thrown while the
@@ -831,6 +1057,9 @@ export default function PharmacyResults({ desk = 'results' }) {
   function refresh() {
     loadSummary();
     loadRows();
+    // The Cheque Prepared section's cards, while it shows: a GRN sent on to
+    // the bank becomes Uncleared, and a cheque detail typed over can move it.
+    loadClearance();
   }
   // The refresh of the render on screen NOW. An action awaits the server
   // before it reloads, and by then the filters may have moved on: calling the
@@ -845,7 +1074,10 @@ export default function PharmacyResults({ desk = 'results' }) {
   useEffect(() => {
     setSelected(new Set());
     setMultiMode(false);
-  }, [rowStatus, page, pageSize, q, progress, action, location, msme, pendingDept, supplyType, byCheque]);
+  }, [
+    rowStatus, page, pageSize, q, progress, action, location, msme, pendingDept, supplyType, clearance, byCheque,
+    ageSortKey, ageSortDir, rowsAsOf,
+  ]);
 
   /* ---- Choosing what is shown. Each mirrors its namesake in Results.jsx. ---- */
 
@@ -858,7 +1090,12 @@ export default function PharmacyResults({ desk = 'results' }) {
       setProgress('');
       setAction('');
     }
+    // The Supply Type cards belong to the Cheque Not Prepared section, and
+    // Cheque Cleared, Uncleared and Stale to the Cheque Prepared one.
     if (next !== CHEQUE_NOT_PREPARED_VIEW) setSupplyType('');
+    if (next !== CHEQUE_PREPARED_VIEW) setClearance('');
+    // A view opens in its usual order, as it opens unnarrowed.
+    if (next !== status) setAgeSort(null);
     if (next !== ALL_GRNS) setMatchFilter('');
     if (next !== BPAD) {
       setDept('');
@@ -872,8 +1109,41 @@ export default function PharmacyResults({ desk = 'results' }) {
     setPage(1);
   }
 
+  /**
+   * An ageing column's header, pressed: oldest first, then newest first, then
+   * the usual order -- see nextAgeSort. Page 1, since the first page of a new
+   * order is the one that answers it.
+   */
+  function selectAgeSort(key) {
+    setAgeSort((current) => nextAgeSort(current, key));
+    setPage(1);
+  }
+
+  /**
+   * The "as of" picker's value, or '' for today. A value the server could not
+   * count to -- a mistyped five-digit year -- is not kept (isAccountsFromDay).
+   * While an ageing column is the sort, moving the date reorders the rows, so
+   * the first page of the new order shows. So it does while the Stale or
+   * Uncleared card is pressed: they count to this date, so moving it changes
+   * which rows they list.
+   */
+  function selectAgeingAsOf(next) {
+    if (next && !isAccountsFromDay(next)) return;
+    setAgeingAsOf(next || todayIso());
+    if (activeAgeSort || datedClearance) setPage(1);
+  }
+
   function selectSupplyType(next) {
     setSupplyType(next);
+    setPage(1);
+  }
+
+  /**
+   * Narrow the Cheque Prepared section to Cheque Cleared, Uncleared or Stale
+   * -- a CLEARANCE_CARDS value -- or '' for all of it.
+   */
+  function selectClearance(next) {
+    setClearance(next);
     setPage(1);
   }
 
@@ -923,9 +1193,11 @@ export default function PharmacyResults({ desk = 'results' }) {
 
   /** Narrow the table to one Status value. Choosing one moves to Accounts: only its rows have one. */
   function selectProgress(next) {
-    // Cheque not prepared has a section of its own, which its card opens.
-    if (next === CHEQUE_NOT_PREPARED_TAB.progress) {
-      selectStatus(CHEQUE_NOT_PREPARED_VIEW);
+    // Cheque prepared and Cheque not prepared each have a section of their
+    // own, which their cards open.
+    const section = [CHEQUE_PREPARED_TAB, CHEQUE_NOT_PREPARED_TAB].find((tab) => tab.progress === next);
+    if (section) {
+      selectStatus(section.status);
       return;
     }
     setProgress(next);
@@ -936,11 +1208,12 @@ export default function PharmacyResults({ desk = 'results' }) {
       setMatchFilter('');
       setPendingDept('');
       setSupplyType('');
+      setClearance('');
     }
   }
 
   function selectAction(next) {
-    // The Cheque Not Prepared section is Accounts rows too, so it stays.
+    // The two sections are Accounts rows too, so they stay.
     if (next && !isAccountsSection(status)) selectStatus(VALID);
     setAction(next);
     setPage(1);
@@ -1441,6 +1714,17 @@ export default function PharmacyResults({ desk = 'results' }) {
     if (card.status !== 'PENDING') return card.label;
     return registerOnFile ? 'Pending GRNs at BPAD' : 'Pending GRNs';
   };
+  /**
+   * What a count card prints: `{ value, amount, hint }`. The Cheque Prepared
+   * section's own card leads with its cheque count on Cheque view, as the card
+   * on the Accounts row that opens it does (headCardFigures); every other count
+   * card reads bucketFigure and its own hint.
+   */
+  const bucketShown = (card) => {
+    if (card.status === CHEQUE_PREPARED_VIEW) return headCardFigures(card, s, byCheque);
+    const figure = bucketFigure(card);
+    return { value: figure.count ?? 0, amount: figure.amount ?? 0, hint: card.hint };
+  };
 
   /** The filter a count card heads, where it stands at the front of a row that divides it. */
   const rowHead = (card) => {
@@ -1453,6 +1737,19 @@ export default function PharmacyResults({ desk = 'results' }) {
         noun: 'GRN in accounts',
         clear: () => {
           setProgress('');
+          setAction('');
+          setPage(1);
+        },
+      };
+    }
+    if (rowStatus === CHEQUE_PREPARED_VIEW) {
+      // Cheque Cleared, Uncleared and Stale set `clearance`, and the Action
+      // dropdown narrows on top of it -- clearing both is "all of them" here.
+      return {
+        on: Boolean(clearance || action),
+        noun: 'GRN with a cheque prepared',
+        clear: () => {
+          setClearance('');
           setAction('');
           setPage(1);
         },
@@ -1492,7 +1789,10 @@ export default function PharmacyResults({ desk = 'results' }) {
     selectStatus(card.status);
     if (head) head.clear();
   };
+  /** Whether pressing it leaves for another section -- bucketOpens in Results.jsx. */
+  const bucketOpens = (card) => !rowHead(card) && card.status !== status;
   const bucketTitle = (card) => {
+    if (bucketOpens(card)) return `Open the ${bucketLabel(card)} section`;
     const head = rowHead(card);
     if (!head) return undefined;
     return head.on ? `Show every ${head.noun} again` : `Showing every ${head.noun} — press a card beside this to narrow it`;
@@ -1530,19 +1830,47 @@ export default function PharmacyResults({ desk = 'results' }) {
   /**
    * What Export Excel hands back: the section's own sheet, then a sheet per
    * card below it -- read off the very cards on screen, as the hospital page
-   * does (sectionSheets). One sheet on the GRN age view: the table on screen,
-   * with the spans picked for it.
+   * does (sectionSheets). On the GRN age view: the table on screen, with the
+   * spans picked for it, and a sheet per day-range tab while exactly one span
+   * is picked.
    */
   const exportSheets = sectionSheets(section, cards, {
     labelFor: (card) => (card.kind === 'bucket' ? bucketLabel(card) : card.label),
     pendingInBpad: registerOnFile,
-    // The hospital reports' own titles, said to be the pharmacies'.
+    // On the GRN age view, a sheet per day-range tab while the tabs show.
+    ageSpan: status === TURNAROUND ? ageTabSpan(chainFor(PHARMACY_CHAIN, csdOn.pharmacy), spans) : null,
+    // The date the Cheque Prepared section's Stale and Uncleared sheets count
+    // to, and the Not Integrated in Accounts sheet's Ageing, which their
+    // titles say.
+    ageingAsOf,
+    // The hospital reports' own titles, said to be the pharmacies' -- with a
+    // day-range tab's range after it, as the hospital sheet's title has.
   }).map((sheet) => ({
     ...sheet,
-    title: `OP Pharmacy ${OWN_TITLES[sheet.status] ?? sheet.title}`,
+    title: `OP Pharmacy ${OWN_TITLES[sheet.status] ?? sheet.title}${
+      sheet.ageBucket ? ` — ${ageBucketLabel(sheet.ageBucket)}` : ''
+    }`,
   }));
 
-  async function handleExport() {
+  /**
+   * Those sheets as Export Excel's list (components/ExportMenu.jsx): the
+   * section itself first, ticked when the list opens, then a sheet per card.
+   */
+  const exportOptions = keyedSheets(
+    exportSheets,
+    (sheet) => sheet.sheetName,
+    (sheet) => (sheet === exportSheets[0] ? 'The whole view' : undefined),
+  );
+
+  /**
+   * The sheets ticked in Export Excel's list (`keys`), as one workbook named
+   * after the section -- with the one sheet's name added where a single card's
+   * sheet was ticked alone, so it does not arrive under the section's name.
+   */
+  async function handleExport(keys) {
+    const chosen = pickedItems(exportOptions, keys);
+    if (chosen.length === 0) return;
+    const lone = chosen.length === 1 && chosen[0] !== exportSheets[0] ? chosen[0] : null;
     setExporting(true);
     setError('');
     try {
@@ -1567,9 +1895,12 @@ export default function PharmacyResults({ desk = 'results' }) {
       const fileName = () => {
         const measured = status === TURNAROUND ? spansIn(chain, spans) : [];
         const named = measured.length > 0 ? ` ${measured.map(spanLabel).join(' ')}` : '';
-        return `OP Pharmacy ${bucketLabel(section)}${named}${byCheque ? ' Cheque View' : ''}`;
+        const card = lone ? ` ${lone.sheetName}` : '';
+        // Cheque View only where a sheet ticked actually is by cheque.
+        const byChequeFile = byCheque && chosen.some(sheetByCheque);
+        return `OP Pharmacy ${bucketLabel(section)}${card}${named}${byChequeFile ? ' Cheque View' : ''}`;
       };
-      await exportPharmacySection(exportSheets, {
+      await exportPharmacySection(chosen, {
         fileName,
         columnsFor: (sheet) =>
           sheet.status === TURNAROUND
@@ -1577,10 +1908,16 @@ export default function PharmacyResults({ desk = 'results' }) {
               // on and the spans that run can still measure.
               turnaroundColumns(spansIn(chain, spans), chain)
             : sheet.status === BPAD
-              ? EXPORT_COLUMNS[BPAD]
+              ? sheet.notIntegrated
+                ? NOT_INTEGRATED_EXPORT
+                : EXPORT_COLUMNS[BPAD]
               : sheetByCheque(sheet)
                 ? EXPORT_COLUMNS.cheque
-                : EXPORT_COLUMNS[sheet.status] ?? EXPORT_COLUMNS[ALL_GRNS],
+                : isPendingBpadSheet(sheet)
+                  ? EXPORT_COLUMNS.pendingBpad
+                  : isGrnStoreSheet(sheet)
+                    ? EXPORT_COLUMNS.grnStore
+                    : EXPORT_COLUMNS[sheet.status] ?? EXPORT_COLUMNS[ALL_GRNS],
         // Only the page's scope travels -- the search, the branch and MSME.
         // Each sheet carries its own card's narrowing instead of the dropdowns'.
         loadSheet: async (sheet) => {
@@ -1589,7 +1926,12 @@ export default function PharmacyResults({ desk = 'results' }) {
             // out as the table works them out.
             const aged = await api.phTurnaround({ q, location, msme, all: true });
             chain = chainFor(PHARMACY_CHAIN, stepsOnIn(aged));
-            return turnaroundSheetRows(aged.rows, spansIn(chain, spans), chain);
+            // A day-range tab's sheet holds that range's rows alone.
+            return turnaroundSheetRows(
+              inAgeRange(aged.rows, spansIn(chain, spans), sheet.ageBucket),
+              spansIn(chain, spans),
+              chain,
+            );
           }
           const answer =
             sheet.status === BPAD
@@ -1600,6 +1942,12 @@ export default function PharmacyResults({ desk = 'results' }) {
               : await api.phResults({
                   status: sheet.status,
                   progress: sheet.progress,
+                  // A Cheque Prepared card's sheet -- Cheque Cleared, Uncleared,
+                  // Stale -- with the date its Stale and Uncleared count to: the
+                  // one its Bank column is worked out to below, so the rows and
+                  // the column agree.
+                  clearance: sheet.clearance,
+                  asOf: sheet.clearance ? ageingAsOf : undefined,
                   dept: sheet.dept,
                   supplyType: sheet.supplyType,
                   q,
@@ -1613,10 +1961,29 @@ export default function PharmacyResults({ desk = 'results' }) {
           // CSD Status then reads as the Status column does on screen. A BPAD
           // answer never says so, and its sheet has no such column.
           const stepsOff = !stepsOnIn(answer);
-          // Words where the sheet would otherwise carry a flag.
+          // The sheet's ageing figure, as the table counts it, to the "as of"
+          // date picked on screen (services/ageing.js): Age from GRN Date on
+          // the BPAD, Pending GRNs at BPAD and GRN Store sheets -- the Not
+          // Integrated card's Ageing on its own BPAD sheet -- and the Ageing on
+          // the Accounts ones: the hospital export's sheetRows, rule for rule.
+          const aged = (r) =>
+            sheet.status === BPAD
+              ? { ageing: sheet.notIntegrated ? notIntegratedAgeDays(r, ageingAsOf) : bpadAgeDays(r, ageingAsOf) }
+              : isPendingBpadSheet(sheet)
+                ? { ageing: bpadAgeDays(asBpadAgeRow(r), ageingAsOf) }
+                : isGrnStoreSheet(sheet)
+                  ? { ageing: grnStoreAgeDays(r, ageingAsOf) }
+                  : sheet.status === VALID
+                    ? { ageingDays: ageingDays(r, ageingAsOf) }
+                    : {};
+          // Words where the sheet would otherwise carry a flag. `ageingAsOf`
+          // on every row: what the Bank column's Stale counts to, as the Status
+          // column on screen does, and what Ageing To names.
           return answer.rows.map((r) => ({
             ...r,
             ...(stepsOff ? { csdStepsOff: true } : {}),
+            ...aged(r),
+            ageingAsOf,
             recordsLabel: r.recordsSent ? 'Sent to Records' : null,
             paymentState: paymentState(r),
           }));
@@ -1632,8 +1999,11 @@ export default function PharmacyResults({ desk = 'results' }) {
   /* ---- The tables: one layout per view, as the hospital table has. ---- */
 
   // Select multiple is for the views whose rows have an action to batch: the
-  // Accounts rows, Total GRNS, and the handovers held before Accounts.
-  const offersBulk = status === VALID || status === ALL_GRNS || status === HELD_TAB.status;
+  // Accounts rows and their Cheque Prepared section, Total GRNS, and the
+  // handovers held before Accounts. Not Cheque Not Prepared: every bulk action
+  // needs a cheque drawn up or a CSD handover, and its rows have neither.
+  const offersBulk =
+    status === VALID || inChequePrepared || status === ALL_GRNS || status === HELD_TAB.status;
   // The bulk-select column, on those views.
   const canSelect = multiMode && offersBulk;
   const selectHead = canSelect && (
@@ -1781,6 +2151,21 @@ export default function PharmacyResults({ desk = 'results' }) {
             {VENDOR_HEADS}
             <th title="InvNo and InvDate">Bill No</th>
             <th className="table__num" title="NetAmt in the GRN Purchase report">GRN Amount</th>
+            {/* On the Pending GRNs at GRN Store rows -- Total GRNS narrowed by
+                that card -- the one rule is GRN Date to the "Age as of" date:
+                the BPAD bill status has no desk for them to stop at. See
+                GrnStoreAgeDays in ResultsTable.jsx. Narrowed to Pending at
+                BPAD instead, the BPAD rule, as on the Pending GRNS table. */}
+            {(showGrnStoreAge || showTotalPendingAge) && (
+              <SortableTh
+                label="Age from GRN Date"
+                sortKey={showGrnStoreAge ? 'storeAge' : 'bpadAge'}
+                sort={activeAgeSort}
+                onSort={selectAgeSort}
+                className="table__num"
+                title={showGrnStoreAge ? grnStoreAgeHeaderTitle(ageingAsOf) : bpadAgeHeaderTitle(ageingAsOf)}
+              />
+            )}
             <th>Match</th>
             <th title="GRNDoc in the Vendor Age report">Focus doc_no</th>
             <th className="table__num">PayableAmount</th>
@@ -1792,7 +2177,7 @@ export default function PharmacyResults({ desk = 'results' }) {
           </tr>
         </thead>
         <tbody>
-          {rows.length === 0 && emptyRow(17 + VENDOR_CELL_COUNT)}
+          {rows.length === 0 && emptyRow(17 + (showGrnStoreAge || showTotalPendingAge ? 1 : 0) + VENDOR_CELL_COUNT)}
           {rows.map((row) => (
             <tr key={row.id}>
               {selectCell(row)}
@@ -1809,6 +2194,16 @@ export default function PharmacyResults({ desk = 'results' }) {
                 {row.billDate && <div className="table__sub">{formatDate(row.billDate)}</div>}
               </td>
               <td className="table__num">{row.totalAmount == null ? dash : formatAmount(row.totalAmount)}</td>
+              {showGrnStoreAge && (
+                <td className="table__num">
+                  <GrnStoreAgeDays row={row} asOf={ageingAsOf} />
+                </td>
+              )}
+              {showTotalPendingAge && (
+                <td className="table__num">
+                  <BpadAgeDays row={asBpadAgeRow(row)} asOf={ageingAsOf} />
+                </td>
+              )}
               <td>
                 <MatchState row={row} />
               </td>
@@ -1849,7 +2244,13 @@ export default function PharmacyResults({ desk = 'results' }) {
                 )}
               </td>
               <td>
-                <StatusCell row={row} sent={isSent(row)} filed={isFiled(row)} stepsOn={rowsStepsOn} />
+                <StatusCell
+                  row={row}
+                  sent={isSent(row)}
+                  filed={isFiled(row)}
+                  stepsOn={rowsStepsOn}
+                  asOf={ageingAsOf}
+                />
               </td>
               {actionCell(row)}
             </tr>
@@ -1883,12 +2284,22 @@ export default function PharmacyResults({ desk = 'results' }) {
                 <th>Pending With User/Status</th>
                 <th>BPAD Received Date</th>
                 <th>Accounts Received Date</th>
+                {/* Then Age from GRN Date, by the BPAD view's own rule -- from
+                    the GRN Date on this row. See BpadAgeDays. */}
+                <SortableTh
+                  label="Age from GRN Date"
+                  sortKey="bpadAge"
+                  sort={activeAgeSort}
+                  onSort={selectAgeSort}
+                  className="table__num"
+                  title={bpadAgeHeaderTitle(ageingAsOf)}
+                />
               </>
             )}
           </tr>
         </thead>
         <tbody>
-          {rows.length === 0 && emptyRow((showPendingBpad ? 14 : 10) + VENDOR_CELL_COUNT)}
+          {rows.length === 0 && emptyRow((showPendingBpad ? 15 : 10) + VENDOR_CELL_COUNT)}
           {rows.map((row) => (
             <tr key={row.id}>
               <td className="table__mono table__pin table__pin--division">{row.branchDivisionCode || dash}</td>
@@ -1900,7 +2311,14 @@ export default function PharmacyResults({ desk = 'results' }) {
               <td className="table__mono">{row.billNo || dash}</td>
               <td className="table__mono">{formatDate(row.billDate) || dash}</td>
               <td className="table__num">{row.totalAmount == null ? dash : formatAmount(row.totalAmount)}</td>
-              {showPendingBpad && <BpadAnswerCells row={row} />}
+              {showPendingBpad && (
+                <>
+                  <BpadAnswerCells row={row} />
+                  <td className="table__num">
+                    <BpadAgeDays row={asBpadAgeRow(row)} asOf={ageingAsOf} />
+                  </td>
+                </>
+              )}
             </tr>
           ))}
         </tbody>
@@ -1941,14 +2359,48 @@ export default function PharmacyResults({ desk = 'results' }) {
                 <th className="table__num">AdjustedJV</th>
                 <th className="table__num">TDSJV</th>
                 <th className="table__num">PayableAmount</th>
+                {/* The cheque's three details on the GRN layout, as the Vendor
+                    Age report gave them -- or as they were typed over where the
+                    report was wrong: the pencil beside Cheque No, on a GRN
+                    whose cheque is prepared, for an account holding Ph-Edit
+                    cheque details. The Was-line beneath each keeps what they
+                    replaced. Not on the Cheque Not Prepared section, where all
+                    three are blank by definition; the Cheque view has its own,
+                    per cheque, which are not typed over. */}
+                {!inChequeNotPrepared && (
+                  <>
+                    <th title="ChequeNo in the Vendor Age report; typed over here where it was wrong">Cheque No</th>
+                    <th title="ChqDate in the Vendor Age report: the day the cheque was cut, not when it cleared">
+                      Cheque Date
+                    </th>
+                    <th title="The Vendor Age report's payment reference">PaymentDocNo</th>
+                  </>
+                )}
               </>
             )}
+            {/* The day the bill reached Accounts, and the Ageing that counts
+                from it -- the hospital table's BillHandOverToAcc and Ageing, on
+                all three layouts as there. The pharmacies' Vendor Age report
+                has no BillHandOverToAcc, so the date is the BPAD bill status's
+                Accounts Received Date, the day BPAD put the bill at Accounts.
+                On the Cheque view, the representative bill's. */}
+            <th title="Accounts Received Date in the BPAD bill status: the day the bill reached Accounts. Ageing counts from this date.">
+              Accounts Received Date
+            </th>
+            <SortableTh
+              label="Ageing"
+              sortKey="ageing"
+              sort={activeAgeSort}
+              onSort={selectAgeSort}
+              className="table__num"
+              title={`Days from Accounts Received Date (BPAD) to ChqDate — to ${formatDate(ageingAsOf)} (the Ageing as of date) while there is no ChqDate`}
+            />
             <th>Status</th>
             <th className="table__pin table__pin--action">Action</th>
           </tr>
         </thead>
         <tbody>
-          {rows.length === 0 && emptyRow((byCheque ? 12 : 16) + VENDOR_CELL_COUNT)}
+          {rows.length === 0 && emptyRow((byCheque ? 14 : inChequeNotPrepared ? 18 : 21) + VENDOR_CELL_COUNT)}
           {rows.map((row) => (
             <tr key={row.id}>
               {selectCell(row)}
@@ -1986,10 +2438,53 @@ export default function PharmacyResults({ desk = 'results' }) {
                   <td className="table__num">{formatAmountOrDash(row.adjustedJv)}</td>
                   <td className="table__num">{formatAmountOrDash(row.tdsJv)}</td>
                   <td className="table__num">{formatAmount(row.payableAmount)}</td>
+                  {/* The listed row, not withItsCheque(row): what is shown and
+                      typed over is this GRN's own cheque, not the one it went
+                      out on. The pencil only where chequeEditable says -- a
+                      Cheque Prepared GRN with an ageing row behind it. */}
+                  {!inChequeNotPrepared && (
+                    <>
+                      <td className="table__mono">
+                        <div className="cheque-cell">
+                          {row.chequeNo || dash}
+                          {chequeEditable(row) && (
+                            <button
+                              type="button"
+                              className="icon-btn ghost icon-btn--row"
+                              title={`Edit cheque details for GRN ${row.dprNo}`}
+                              aria-label={`Edit cheque details for GRN ${row.dprNo}`}
+                              onClick={() => setChequeFormRow(row)}
+                            >
+                              <IconPencil size={14} />
+                            </button>
+                          )}
+                        </div>
+                        <ChequeHistoryHint edits={row.chequeEdits} field="chequeNo" current={row.chequeNo} />
+                      </td>
+                      <td className="table__mono">
+                        {formatDate(row.chqDate) || dash}
+                        <ChequeHistoryHint edits={row.chequeEdits} field="chqDate" current={row.chqDate} date />
+                      </td>
+                      <td className="table__mono">
+                        {row.paymentDocNo || dash}
+                        <ChequeHistoryHint edits={row.chequeEdits} field="paymentDocNo" current={row.paymentDocNo} />
+                      </td>
+                    </>
+                  )}
                 </>
               )}
+              <td className="table__mono">{formatDate(row.billHandoverToAcc) || dash}</td>
+              <td className="table__num">
+                <AgeingDays row={row} asOf={ageingAsOf} fromName="Accounts Received Date" />
+              </td>
               <td>
-                <StatusCell row={row} sent={isSent(row)} filed={isFiled(row)} stepsOn={rowsStepsOn} />
+                <StatusCell
+                  row={row}
+                  sent={isSent(row)}
+                  filed={isFiled(row)}
+                  stepsOn={rowsStepsOn}
+                  asOf={ageingAsOf}
+                />
               </td>
               {actionCell(row)}
             </tr>
@@ -1999,7 +2494,9 @@ export default function PharmacyResults({ desk = 'results' }) {
     );
   }
 
-  function bpadTable(rows) {
+  // `notIntegratedRows`: whether the rows are the Not Integrated card's, which
+  // head their last column Ageing.
+  function bpadTable(rows, notIntegratedRows) {
     return (
       <table className="table">
         <thead>
@@ -2024,11 +2521,37 @@ export default function PharmacyResults({ desk = 'results' }) {
             <th>Accounts Received Date</th>
             <th>Pending With User/Status</th>
             <th>Pend.Reason/Pend Dept</th>
+            {/* Days from GRN Date, per desk: Accounts to Accounts Received
+                Date, Stores to the "Age as of" date in the toolbar (today until
+                changed), every other desk to BPAD Received Date -- the hospital
+                BPAD view's column. See bpadAgeDays in services/ageing.js. On
+                the Not Integrated card's rows, Ageing instead: Accounts
+                Received Date to the "Age as of" date, as on the hospital
+                view. See notIntegratedAgeDays. */}
+            {notIntegratedRows ? (
+              <SortableTh
+                label="Ageing"
+                sortKey="notIntegratedAge"
+                sort={activeAgeSort}
+                onSort={selectAgeSort}
+                className="table__num"
+                title={notIntegratedAgeHeaderTitle(ageingAsOf)}
+              />
+            ) : (
+              <SortableTh
+                label="Age from GRN Date"
+                sortKey="bpadAge"
+                sort={activeAgeSort}
+                onSort={selectAgeSort}
+                className="table__num"
+                title={bpadAgeHeaderTitle(ageingAsOf)}
+              />
+            )}
             <th>Remarks</th>
           </tr>
         </thead>
         <tbody>
-          {rows.length === 0 && emptyRow(18 + VENDOR_CELL_COUNT)}
+          {rows.length === 0 && emptyRow(19 + VENDOR_CELL_COUNT)}
           {rows.map((row) => (
             <tr key={row.id}>
               <td className="table__mono table__pin table__pin--division">{row.branchDivisionCode || dash}</td>
@@ -2049,6 +2572,13 @@ export default function PharmacyResults({ desk = 'results' }) {
               <td className="table__mono">{formatDate(row.accountsReceivedDate) || dash}</td>
               <td>{row.pendingWithUser || dash}</td>
               <td>{row.pendReason || dash}</td>
+              <td className="table__num">
+                {notIntegratedRows ? (
+                  <NotIntegratedAgeDays row={row} asOf={ageingAsOf} />
+                ) : (
+                  <BpadAgeDays row={row} asOf={ageingAsOf} />
+                )}
+              </td>
               <td>
                 {row.bpadNotIntegrated ? (
                   <span className="pill pill--pending" title={NOT_INTEGRATED_CARD.hint}>
@@ -2081,6 +2611,23 @@ export default function PharmacyResults({ desk = 'results' }) {
           error={forwardFormError}
           onSubmit={submitForwardForm}
           onClose={() => setForwardFormRow(null)}
+        />
+      )}
+      {/* Edit cheque details, from the pencil on a GRN-view row of Ph-Accounts.
+          The dialog saves to the server and leaves closing to this page, which
+          then reads the rows and the summary again: the Was-line and the
+          cheque cards are drawn from what is now stored, under the filters on
+          screen now (latestRefresh). */}
+      {chequeFormRow && (
+        <ChequeDetailsDialog
+          row={chequeFormRow}
+          save={api.phUpdateChequeDetails}
+          keepChequeNo={cashPurchase(chequeFormRow)}
+          onSaved={() => {
+            setChequeFormRow(null);
+            latestRefresh.current();
+          }}
+          onClose={() => setChequeFormRow(null)}
         />
       )}
       {bulkForwardTo && (
@@ -2138,8 +2685,9 @@ export default function PharmacyResults({ desk = 'results' }) {
             </select>
           </label>
 
-          {/* GRNs or Cheques, on the Accounts view only -- and not while it is
-              narrowed to bills with no cheque, which are always by GRN. */}
+          {/* GRNs or Cheques, on the Accounts view and its Cheque Prepared
+              section only -- and not while it is narrowed to bills with no
+              cheque, which are always by GRN. */}
           {chequeViewApplies && <ViewModeRadios value={accountsView} onChange={selectAccountsView} />}
 
           <LocationFilter
@@ -2149,22 +2697,27 @@ export default function PharmacyResults({ desk = 'results' }) {
             screen={OP_PHARMACY_LABELS.config}
           />
 
-          {/* The section showing, as one workbook: its own sheet, then a sheet
-              per card on the row below. One sheet on the GRN age view -- the
-              table as it stands, spans and all. */}
-          <button
-            className="ghost"
-            type="button"
-            onClick={handleExport}
-            disabled={exporting || exportSheets.length === 0}
+          {/* The section showing, as a list of its sheets to tick -- its own,
+              then one per card on the row below -- and a workbook of the
+              ticked ones. One sheet on the GRN age view: the table as it
+              stands, spans and all. */}
+          <ExportMenu
+            sheets={exportOptions}
+            // What is on screen: the day-range tab pressed, on the GRN age
+            // view; otherwise the view itself.
+            defaultKeys={[
+              (ageBucket && exportOptions.find((option) => option.item.ageBucket === ageBucket)) || exportOptions[0],
+            ]
+              .filter(Boolean)
+              .map((option) => option.key)}
+            onExport={handleExport}
+            busy={exporting}
             title={
-              exportSheets.length > 1
-                ? `Download ${bucketLabel(section)} as Excel — a sheet per card below`
+              exportOptions.length > 1
+                ? `Choose which of ${bucketLabel(section)}'s sheets to download as Excel — the view, and a sheet per card below`
                 : `Download ${bucketLabel(section)} as Excel`
             }
-          >
-            {exporting ? 'Preparing…' : 'Export Excel'}
-          </button>
+          />
         </div>
       </div>
 
@@ -2289,8 +2842,10 @@ export default function PharmacyResults({ desk = 'results' }) {
                 <div className="stat__hint">Pending at this desk</div>
               </button>
             ) : card.kind === 'progress' && card.opens ? (
-              /* Cheque Not Prepared: opens its own section, split by the
-                 vendor's Supply Type, rather than narrowing this table. */
+              /* Cheque Prepared and Cheque Not Prepared: each opens its own
+                 section -- split by where the cheque stands with the bank, or
+                 by the vendor's Supply Type -- rather than narrowing this
+                 table. */
               <button
                 key={card.progress}
                 type="button"
@@ -2298,7 +2853,7 @@ export default function PharmacyResults({ desk = 'results' }) {
                 onClick={singlePress(() => selectStatus(card.opens))}
                 title={tabTitle(
                   progressCardFigures(card, s, byCheque).hint,
-                  `Open the ${card.label} section — split by Stents and Regular`,
+                  `Open the ${card.label} section — split by ${card.splitBy}`,
                 )}
               >
                 <IconArrowRight size={15} className="stat__go" />
@@ -2307,6 +2862,17 @@ export default function PharmacyResults({ desk = 'results' }) {
                 <div className="stat__amount">₹ {formatAmount(s.progress?.[card.progress]?.amount ?? 0)}</div>
                 <div className="stat__hint">{progressCardFigures(card, s, byCheque).hint}</div>
               </button>
+            ) : card.kind === 'clearance' ? (
+              /* Where the Cheque Prepared section's cheques stand with the
+                 bank -- Cheque Cleared, Uncleared, Stale; see ClearanceCard. */
+              <ClearanceCard
+                key={card.id}
+                card={card}
+                figures={clearanceFigures}
+                byCheque={byCheque}
+                selected={clearance}
+                onSelect={selectClearance}
+              />
             ) : card.kind === 'supplyType' ? (
               /* One Supply Type's share of the Cheque Not Prepared section --
                  the vendor's, off the Vendor Master. */
@@ -2380,19 +2946,23 @@ export default function PharmacyResults({ desk = 'results' }) {
               </button>
             ) : (
               /* A count: pressing it opens its view, and where it heads a row
-                 that divides it, clears whatever is narrowing that row. */
+                 that divides it, clears whatever is narrowing that row. The
+                 arrow on the ones that open another section. */
               <button
                 key={card.status}
                 type="button"
-                className={`card stat stat--${card.tone ?? card.status.toLowerCase()} ${bucketActive(card) ? 'is-active' : ''}`}
+                className={`card stat stat--${card.tone ?? card.status.toLowerCase()} ${
+                  bucketOpens(card) ? 'stat--go' : ''
+                } ${bucketActive(card) ? 'is-active' : ''}`}
                 onClick={singlePress(() => pressBucket(card))}
                 aria-pressed={bucketActive(card)}
-                title={tabTitle(card.hint, bucketTitle(card))}
+                title={tabTitle(bucketShown(card).hint, bucketTitle(card))}
               >
+                {bucketOpens(card) && <IconArrowRight size={15} className="stat__go" />}
                 <div className="stat__label">{bucketLabel(card)}</div>
-                <div className="stat__value">{count(bucketFigure(card).count)}</div>
-                <div className="stat__amount">₹ {formatAmount(bucketFigure(card).amount ?? 0)}</div>
-                <div className="stat__hint">{card.hint}</div>
+                <div className="stat__value">{count(bucketShown(card).value)}</div>
+                <div className="stat__amount">₹ {formatAmount(bucketShown(card).amount)}</div>
+                <div className="stat__hint">{bucketShown(card).hint}</div>
               </button>
             ),
           )}
@@ -2423,31 +2993,35 @@ export default function PharmacyResults({ desk = 'results' }) {
                 ))}
                 {dept && !departments.some((d) => d.dept === dept) && <option value={dept}>{deptLabel(dept)}</option>}
               </select>
-              <label
-                className="ageing-asof"
-                title="Not Integrated in Accounts counts the bills with an Accounts Received Date from this day to the latest. Clear it to count every date."
-              >
-                Accounts received from
-                <input
-                  className="field__input stage-filter"
-                  type="date"
-                  max="9999-12-31"
-                  value={accountsFrom}
-                  onChange={(e) => selectAccountsFrom(e.target.value)}
-                  aria-label="Count the bills not integrated in Accounts from this Accounts Received Date"
-                />
-                {accountsFrom && (
-                  <button
-                    type="button"
-                    className="ghost icon-btn"
-                    onClick={() => selectAccountsFrom('')}
-                    title="Clear the date — count every Accounts Received Date"
-                    aria-label="Clear the Accounts received from date"
-                  >
-                    <IconX size={14} />
-                  </button>
-                )}
-              </label>
+              {/* Only while Not Integrated in Accounts is pressed, the one card
+                  it counts -- see the same place in Results.jsx. */}
+              {notIntegrated && (
+                <label
+                  className="ageing-asof"
+                  title="Not Integrated in Accounts counts the bills with an Accounts Received Date from this day to the latest. Clear it to count every date."
+                >
+                  Accounts received from
+                  <input
+                    className="field__input stage-filter"
+                    type="date"
+                    max="9999-12-31"
+                    value={accountsFrom}
+                    onChange={(e) => selectAccountsFrom(e.target.value)}
+                    aria-label="Count the bills not integrated in Accounts from this Accounts Received Date"
+                  />
+                  {accountsFrom && (
+                    <button
+                      type="button"
+                      className="ghost icon-btn"
+                      onClick={() => selectAccountsFrom('')}
+                      title="Clear the date — count every Accounts Received Date"
+                      aria-label="Clear the Accounts received from date"
+                    >
+                      <IconX size={14} />
+                    </button>
+                  )}
+                </label>
+              )}
             </>
           ) : status === ALL_GRNS ? (
             <select
@@ -2474,7 +3048,10 @@ export default function PharmacyResults({ desk = 'results' }) {
             </select>
           ) : status === 'PENDING' || status === HELD_TAB.status || status === TURNAROUND ? null : (
             <>
-              {inChequeNotPrepared ? (
+              {/* No Status dropdown on the Cheque Prepared section: it IS one
+                  status, and Cheque Cleared, Uncleared and Stale are its cards,
+                  and only its cards. The Action dropdown below stays. */}
+              {inChequePrepared ? null : inChequeNotPrepared ? (
                 /* The Supply Type cards as a dropdown -- no Status dropdown
                    here: the section IS one status. */
                 <select
@@ -2524,6 +3101,46 @@ export default function PharmacyResults({ desk = 'results' }) {
                 ))}
               </select>
             </>
+          )}
+          {/* The day the ageing columns count to -- today until changed, and
+              back to today if cleared -- as on the hospital page. On the
+              Accounts views, where a bill with no cheque yet counts its Ageing
+              to it (and Stale a cheque's age); on BPAD and Pending GRNs at
+              BPAD, where a bill still at Stores counts its Age from GRN Date
+              to it -- and, with Not Integrated in Accounts pressed, that
+              card's bills their Ageing, from the Accounts Received Date; and
+              on Pending GRNs at GRN Store, where every GRN does. */}
+          {showAgeAsOf && (
+            <label
+              className="ageing-asof"
+              title={
+                ageAsOf === 'notIntegrated'
+                  ? 'Ageing counts from the Accounts Received Date to this date for the bills not integrated in Accounts'
+                  : ageAsOf === 'bpad'
+                    ? 'Age from GRN Date counts to this date for a bill still pending at Stores'
+                    : ageAsOf === 'store'
+                      ? 'Age from GRN Date counts to this date for the GRNs still at the GRN store'
+                      : 'Ageing counts to this date for a bill with no cheque date yet, and Stale counts a cheque’s age to it'
+              }
+            >
+              {ageAsOf === 'accounts' ? 'Ageing as of' : 'Age as of'}
+              <input
+                className="field__input stage-filter"
+                type="date"
+                max="9999-12-31"
+                value={ageingAsOf}
+                onChange={(e) => selectAgeingAsOf(e.target.value)}
+                aria-label={
+                  ageAsOf === 'notIntegrated'
+                    ? 'Count the Ageing of the bills not integrated in Accounts to this date'
+                    : ageAsOf === 'bpad'
+                      ? 'Count the Age from GRN Date of bills still at Stores to this date'
+                      : ageAsOf === 'store'
+                        ? 'Count the Age from GRN Date of the GRNs still at the GRN store to this date'
+                        : 'Count the Ageing of bills with no cheque yet to this date'
+                }
+              />
+            </label>
           )}
           <input
             className="field__input search"
@@ -2604,7 +3221,13 @@ export default function PharmacyResults({ desk = 'results' }) {
             location={location}
             msme={msme}
             spans={spans}
-            onSpansChange={setSpans}
+            onSpansChange={(next) => {
+              // A different span, or a second, lets go of the tab pressed.
+              setSpans(next);
+              setAgeBucket('');
+            }}
+            ageBucket={ageBucket}
+            onAgeBucketChange={setAgeBucket}
             load={api.phTurnaround}
             updateDates={api.phUpdateCsdDates}
             sourceDated={false}
@@ -2619,7 +3242,7 @@ export default function PharmacyResults({ desk = 'results' }) {
            means no bill of those vendors, not no file -- and the empty table
            below is the answer. */
         <div className="alert alert--info">
-          <strong>No BPAD bill status is on file{location ? ` for ${location}` : ''}.</strong> Upload one on{' '}
+          <strong>No BPAD bill status is on file{allLocations(location) ? '' : ` for ${locationsText(location)}`}.</strong> Upload one on{' '}
           {OP_PHARMACY_LABELS.upload} to see which desk each bill is with.
         </div>
       ) : loading && !shown ? (
@@ -2627,18 +3250,21 @@ export default function PharmacyResults({ desk = 'results' }) {
       ) : (
         shown && (
           <>
-            <div className="table-wrap table-wrap--sticky">
+            {/* With the loader over it while the next rows are on their way
+                -- a filter, card, page or sort changed -- as on the hospital
+                page. See TableFrame. */}
+            <TableFrame loading={loading}>
               {/* By the view, not by the rows asked for: Total GRNS narrowed
                   to one of its halves keeps its own wide layout, and the
                   Cheque Not Prepared section is the Accounts table by GRN. */}
               {status === BPAD
-                ? bpadTable(shown.rows)
+                ? bpadTable(shown.rows, shown.notIntegratedRows)
                 : isAccountsSection(status)
                   ? accountsTable(shown.rows)
                   : status === 'PENDING'
                     ? pendingTable(shown.rows)
                     : totalTable(shown.rows)}
-            </div>
+            </TableFrame>
 
             <div className="pager">
               <span className="pager__info">
@@ -2647,7 +3273,11 @@ export default function PharmacyResults({ desk = 'results' }) {
                     ? `No rows at ${actionFilters.find((f) => f.value === action)?.label ?? action} here — choose All actions to see the rest`
                     : q
                       ? `Nothing matches "${q}"`
-                      : 'No rows'
+                      : inChequePrepared && clearance
+                        ? // A Cheque Prepared card with nothing in it -- say
+                          // which, and the way back to every cheque.
+                          `No ${CLEARANCE_CARDS.find((c) => c.clearance === clearance)?.label ?? clearance} cheques here — press ${CHEQUE_PREPARED_TAB.label} for every row`
+                        : 'No rows'
                   : `Showing ${(shown.page - 1) * shown.pageSize + 1}–${Math.min(
                       shown.page * shown.pageSize,
                       shown.total,

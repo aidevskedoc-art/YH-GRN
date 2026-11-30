@@ -371,3 +371,14 @@ export const IconCompare = (p) => (
     <path d="M13.5 15h-3m1.2-1.6L10.5 15l1.2 1.6" />
   </Icon>
 );
+
+/* An open book: the Documentation screen, how each of the others works. Two
+   pages meeting at the spine, a line of text on each. */
+export const IconBook = (p) => (
+  <Icon {...p}>
+    <path d="M12 6.5C10.3 5.2 7.9 4.5 3 4.5v14c4.9 0 7.3.7 9 2 1.7-1.3 4.1-2 9-2v-14c-4.9 0-7.3.7-9 2Z" />
+    <path d="M12 6.5v14" />
+    <path d="M6 9h3" />
+    <path d="M15 9h3" />
+  </Icon>
+);
