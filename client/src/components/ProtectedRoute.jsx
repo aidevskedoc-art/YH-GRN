@@ -1,6 +1,7 @@
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
 import { firstScreenPath } from '../services/screens.js';
+import Loading from './Loading.jsx';
 
 /**
  * The gate in front of every signed-in route.
@@ -12,7 +13,9 @@ import { firstScreenPath } from '../services/screens.js';
  * a screen it does have, rather than shown an error: an account that was never
  * given Uploads has not done anything wrong by following a bookmark there.
  *
- * `screen` names a grant (upload, results, csd); `adminOnly` asks for the role.
+ * `screen` names a grant (upload, results, ph-results) or a list of grants of
+ * which any one is enough -- the CS Department screen is behind either of its
+ * two queues'; `adminOnly` asks for the role.
  * Neither is a security boundary on its own -- the API refuses the same
  * requests -- this only keeps the browser from showing a screen it cannot fill.
  */
@@ -23,7 +26,7 @@ export default function ProtectedRoute({ children, screen, adminOnly = false }) 
   // Wait for the stored token to be validated before deciding, otherwise a
   // reload would bounce a signed-in user to the login screen.
   if (loading) {
-    return <div className="loading">Loading…</div>;
+    return <Loading />;
   }
 
   if (!user) {

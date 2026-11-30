@@ -1,11 +1,13 @@
 /**
  * The branch filter, as SQL.
  *
- * The configuration screen holds one row per branch naming the three ways the
- * three source files spell it -- the ageing report's DivisionCode, a fragment
- * of the GRN report's Location, and the account its bank statement is for --
- * and a tick box saying whether it is in scope. These are the clauses that turn
- * whatever is ticked into what the screens show.
+ * The configuration screen holds one row per branch naming the ways the source
+ * files spell it -- the ageing report's DivisionCode, a fragment of the GRN
+ * report's Location, the account its bank statement is for, and the BPAD
+ * register's Location -- and a tick box saying whether it is in scope. These
+ * are the clauses that turn whatever is ticked into what the screens show. The
+ * BPAD register's Location is not among them: only the upload reads it (see
+ * grnMatchKeys in routes/batches.js).
  *
  * Written against branch_configs directly rather than read into JavaScript and
  * bound as parameters. Three reasons, and the third is the one that decides it:
@@ -119,9 +121,9 @@ export function bankAccountScope(batchColumn) {
 /**
  * The bank account a row's branch banks through, as SQL.
  *
- * The account number lives on the branch, not on the GRN: it is the third of
- * the three names the configuration screen holds for a branch, and it is the
- * one the bank statement is written against. So the column shown beside a
+ * The account number lives on the branch, not on the GRN: it is one of the
+ * names the configuration screen holds for a branch, and it is the one the
+ * bank statement is written against. So the column shown beside a
  * result is the configured account of whichever branch that result belongs to.
  *
  * A row is tied to its branch exactly as `branchScope` ties it -- the ageing
@@ -159,19 +161,62 @@ export function branchAccountNo({ divisionCode, location }) {
 }
 
 /**
- * One branch, chosen by name -- the Location dropdown on the results and CSD
- * screens.
+ * The configured branch code (DivisionCode) of the branch a row belongs to,
+ * resolved the same way `branchAccountNo` resolves an account number.
  *
- * The dropdown offers the configured branches, so what travels from it is a
+ * A matched row already carries the ageing report's own DivisionCode, which is
+ * real data and is shown as-is elsewhere. This exists for the rows that have
+ * none -- a Pending row has no ageing entry at all -- so that a GRN whose
+ * Location says SECUNDERABAD can still show the SE1 the configuration screen
+ * has on file for it, the same way a Pending row's bank account is resolved
+ * from Location alone.
+ *
+ * @param divisionCode the column holding the ageing side's code on this query
+ * @param location     the column holding the stores side's location
+ */
+export function branchDivisionCode({ divisionCode, location }) {
+  return `(
+    SELECT bc.branch_code
+    FROM branch_configs bc
+    WHERE (
+        upper(${divisionCode}) = upper(bc.branch_code)
+        OR upper(${location}) LIKE '%' || upper(bc.location) || '%'
+      )
+    ORDER BY COALESCE(upper(${divisionCode}) = upper(bc.branch_code), FALSE) DESC, bc.id
+    LIMIT 1
+  )`;
+}
+
+/**
+ * The branch names a pick is for, trimmed, blanks dropped, each once. `value`
+ * is a query string's `location` -- one name, or an array of them when the
+ * Location picker has several ticked, since it sends one `location` per branch
+ * and Express gathers repeats into an array -- or an account's own grant,
+ * which is one name or null. Anything else names nothing.
+ */
+export function pickedNames(value) {
+  const names = (Array.isArray(value) ? value : [value])
+    .map((name) => (typeof name === 'string' ? name.trim() : ''))
+    .filter(Boolean);
+  return [...new Set(names)];
+}
+
+/**
+ * The branches chosen by name -- the Location picker on the results and CSD
+ * screens, one branch or several -- and the one branch an account is confined
+ * to.
+ *
+ * The picker offers the configured branches, so what travels from it is each
  * branch's `location` as the configuration screen spells it, and the clause
  * below turns that back into the two spellings the source files use. It is the
  * same either/or `branchScope` applies, for the same reason: the ageing report
  * files a row under a DivisionCode and the GRN report writes the branch inside
  * a longer Location string, and a row belongs to the branch either of them
- * names.
+ * names. With several names a row is in if any one of them claims it, so two
+ * branches ticked show both branches' rows together.
  *
  * Independent of the tick boxes, and narrower. Ticking scopes the installation
- * -- which branches these screens are about at all -- and this picks one of
+ * -- which branches these screens are about at all -- and this picks among
  * what is left to look at, so the two compose: both clauses are applied, and a
  * location can only ever narrow what the ticks already allow.
  *
@@ -179,7 +224,11 @@ export function branchAccountNo({ divisionCode, location }) {
  * so picking "SECUNDERABAD" cannot be defeated by the GRN report's habit of
  * writing it as part of "YASHODA HEALTHCARE SERVICES LIMITED, SECUNDERABAD".
  * Two branches configured under one location name both count, which is the
- * right answer -- the dropdown showed that name once, and it means the place.
+ * right answer -- the picker showed that name once, and it means the place.
+ *
+ * The names travel as one array parameter, however many there are, and are
+ * folded once for the whole query: the ARRAY(...) has nothing of the row in
+ * it, so Postgres works it out a single time rather than on every row.
  *
  * @param divisionCode the column holding the ageing side's code on this query
  * @param location     the column holding the stores side's location
@@ -187,17 +236,44 @@ export function branchAccountNo({ divisionCode, location }) {
  */
 export function branchPick({ divisionCode, location }) {
   return (value, params) => {
-    const wanted = String(value ?? '').trim();
-    if (!wanted) return null;
+    const wanted = pickedNames(value);
+    if (wanted.length === 0) return null;
     params.push(wanted);
     const n = params.length;
     return `EXISTS (
       SELECT 1 FROM branch_configs bc
-      WHERE upper(bc.location) = upper($${n})
+      WHERE upper(bc.location) = ANY (ARRAY(SELECT upper(picked) FROM unnest($${n}::text[]) AS picked))
         AND (
           upper(${divisionCode}) = upper(bc.branch_code)
           OR upper(${location}) LIKE '%' || upper(bc.location) || '%'
         )
     )`;
   };
+}
+
+/**
+ * Whether an ageing row and a GRN are one configured branch's: the ageing
+ * report's DivisionCode is the branch code AND the GRN report's Location
+ * contains the branch's location. Both of the two spellings `branchScope`
+ * reads, asked of one pair rather than of one row -- so the answer is about
+ * the two rows together, not either on its own.
+ *
+ * This is what tells two branches' GRNs of one number apart when the ageing
+ * report is paired with them: Secunderabad's GBMW0000780 and HITECH City's are
+ * filed as SE1GBMW0000780 and HC1GBMW0000780, and only the configuration says
+ * SE1 is the Secunderabad of the GRN report's Location. See ageingIsGrnsSql in
+ * services/ingest.js for how the pairing uses it.
+ *
+ * Every branch, ticked or not: the tick scopes what is shown, not what a
+ * branch is called. False wherever either side names no configured branch.
+ *
+ * @param divisionCode the column holding the ageing side's code on this query
+ * @param location     the column holding the stores side's location
+ */
+export function sameBranchSql({ divisionCode, location }) {
+  return `EXISTS (
+    SELECT 1 FROM branch_configs bc
+    WHERE upper(${divisionCode}) = upper(bc.branch_code)
+      AND upper(${location}) LIKE '%' || upper(bc.location) || '%'
+  )`;
 }

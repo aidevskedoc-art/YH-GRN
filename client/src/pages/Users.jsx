@@ -1,10 +1,11 @@
 /**
  * User management.
  *
- * The administrator's screen: who has an account, what role it carries, and
- * which screens it may open. It is reachable only by an ADMIN -- the route is
- * guarded, the sidebar entry is hidden, and every request behind it is refused
- * by requireAdmin on the server.
+ * Who has an account, what role it carries, and which screens it may open.
+ * Behind the User management screen grant, which administrators hold by
+ * default. A standard user given it manages standard accounts only: the server
+ * refuses them administrator accounts (see routes/users.js), and those rows'
+ * controls are disabled here.
  *
  * The screen and role catalogues come down with the accounts on GET /api/users,
  * from server/src/config/screens.js, so the tick boxes on this page and the
@@ -14,6 +15,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api/client.js';
 import Sheet from '../components/Sheet.jsx';
+import Loading from '../components/Loading.jsx';
+import TableFrame from '../components/TableFrame.jsx';
+import PasswordField from '../components/PasswordField.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import { IconKey, IconPencil, IconPlus, IconShield, IconTrash, IconUsers } from '../components/icons.jsx';
 import { useConfirm } from '../components/ConfirmDialog.jsx';
@@ -29,9 +33,9 @@ function formatCreated(value) {
 /**
  * The departments, held here rather than read off the API response.
  *
- * Two fixed labels that do not change with the data, so the dropdown should not
- * be able to come up empty because a payload was missing a key -- a select with
- * nothing in it gives no clue that anything is wrong.
+ * A few fixed labels that do not change with the data, so the dropdown should
+ * not be able to come up empty because a payload was missing a key -- a select
+ * with nothing in it gives no clue that anything is wrong.
  *
  * The server keeps its own copy in config/screens.js and validates every write
  * against it. That one is the authority: this list decides what is OFFERED, and
@@ -39,6 +43,8 @@ function formatCreated(value) {
  * rather than quietly stored.
  */
 const DEPARTMENTS = [
+  { key: 'HOSPITAL', label: 'Hospital' },
+  { key: 'OP_PHARMACY', label: 'OP Pharmacy' },
   { key: 'CSD', label: 'CSD' },
   { key: 'ACCOUNTS', label: 'Accounts' },
 ];
@@ -64,6 +70,26 @@ const BLANK = {
   branchLocation: '',
   isActive: true,
 };
+
+/**
+ * The screen catalogue as the form draws it: each run of screens under the
+ * heading they share (`group` on the server's list -- Hospitals, OP Pharmacy
+ * and Vendor Reco as the sidebar has them, and Administration for the two
+ * links it draws below those), in the catalogue's order.
+ *
+ * A screen with no group stands under no heading, so a catalogue that carries
+ * none draws as the one plain list it used to be.
+ */
+function screenGroups(screens) {
+  const groups = [];
+  for (const screen of screens) {
+    const label = screen.group ?? '';
+    const last = groups[groups.length - 1];
+    if (last && last.label === label) last.screens.push(screen);
+    else groups.push({ label, screens: [screen] });
+  }
+  return groups;
+}
 
 /**
  * The create/edit form, as a panel over the page.
@@ -215,19 +241,15 @@ function UserForm({
           </label>
 
           {!editing && (
-            <label className="field">
-              <span className="field__label">Password</span>
-              <input
-                className="field__input"
-                type="password"
-                value={form.password}
-                onChange={(e) => set({ password: e.target.value })}
-                autoComplete="new-password"
-                minLength={6}
-                required
-              />
-              <span className="field__hint">At least 6 characters. It can be reset later.</span>
-            </label>
+            <PasswordField
+              label="Password"
+              hint="At least 6 characters. It can be reset later."
+              value={form.password}
+              onChange={(e) => set({ password: e.target.value })}
+              autoComplete="new-password"
+              minLength={6}
+              required
+            />
           )}
 
           <div className="field">
@@ -264,32 +286,39 @@ function UserForm({
 
           <div className="field">
             <span className="field__label">Screen access</span>
-            <div className="choices">
-              {screens.map((s) => {
-                const on = isAdminRole || form.screens.includes(s.key);
-                return (
-                  <label
-                    key={s.key}
-                    className={`choice${on ? ' is-on' : ''}${isAdminRole ? ' is-locked' : ''}`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={on}
-                      // An administrator holds every screen whatever is stored,
-                      // so the boxes are shown ticked and left alone. The ticks
-                      // underneath are kept, and come back if the account is
-                      // later made a standard user.
-                      disabled={isAdminRole}
-                      onChange={() => toggleScreen(s.key)}
-                    />
-                    <span className="choice__text">
-                      <span className="choice__label">{s.label}</span>
-                      <span className="choice__hint">{s.hint}</span>
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
+            {/* Under a heading each, so the hospitals' screens and OP
+                Pharmacy's twins of them are told apart at a glance. */}
+            {screenGroups(screens).map((group) => (
+              <div key={group.label} className="choices-group">
+                {group.label && <span className="choices-group__label">{group.label}</span>}
+                <div className="choices">
+                  {group.screens.map((s) => {
+                    const on = isAdminRole || form.screens.includes(s.key);
+                    return (
+                      <label
+                        key={s.key}
+                        className={`choice${on ? ' is-on' : ''}${isAdminRole ? ' is-locked' : ''}`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={on}
+                          // An administrator holds every screen whatever is
+                          // stored, so the boxes are shown ticked and left
+                          // alone. The ticks underneath are kept, and come
+                          // back if the account is later made a standard user.
+                          disabled={isAdminRole}
+                          onChange={() => toggleScreen(s.key)}
+                        />
+                        <span className="choice__text">
+                          <span className="choice__label">{s.label}</span>
+                          <span className="choice__hint">{s.hint}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
             <span className="field__hint">
               {isAdminRole
                 ? 'An administrator reaches every screen, and is the only role that can correct a date on the GRNS SPAN tab.'
@@ -353,20 +382,16 @@ function PasswordForm({ user, saving, error, onSave, onClose }) {
 
         <div className="sheet__body">
           {error && <div className="alert alert--error">{error}</div>}
-          <label className="field">
-            <span className="field__label">New password</span>
-            <input
-              className="field__input"
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="new-password"
-              minLength={6}
-              required
-              autoFocus
-            />
-            <span className="field__hint">At least 6 characters.</span>
-          </label>
+          <PasswordField
+            label="New password"
+            hint="At least 6 characters."
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete="new-password"
+            minLength={6}
+            required
+            autoFocus
+          />
           <p className="field__hint">
             Any session they already have open keeps working until its token expires. To cut one
             short, deactivate the account and activate it again.
@@ -436,6 +461,10 @@ export default function Users() {
   );
 
   const adminCount = users.filter((u) => u.role === 'ADMIN' && u.isActive).length;
+  // A standard user given this screen manages standard accounts only; the
+  // server refuses them administrator accounts, and these rows say so up front.
+  const canManageAdmins = data?.canManageAdmins ?? me?.role === 'ADMIN';
+  const ADMIN_LOCKED = 'Only an administrator can change an administrator account.';
 
   async function saveUser(values) {
     setSaving(true);
@@ -527,7 +556,7 @@ export default function Users() {
     }
   }
 
-  if (loading && !data) return <div className="loading">Loading…</div>;
+  if (loading && !data) return <Loading />;
 
   return (
     <>
@@ -559,7 +588,10 @@ export default function Users() {
 
       {error && <div className="alert alert--error">{error}</div>}
 
-      <div className="table-wrap">
+      {/* With the loader over it while the accounts are read again, after a
+          save. See TableFrame. Not the sticky box: it scrolls with the page,
+          as it always has. */}
+      <TableFrame loading={loading} sticky={false}>
         <table className="table">
           <thead>
             <tr>
@@ -586,6 +618,7 @@ export default function Users() {
             {users.map((row) => {
               const isSelf = row.id === me?.id;
               const isAdminRow = row.role === 'ADMIN';
+              const locked = isAdminRow && !canManageAdmins;
               const granted = isAdminRow ? screens.map((s) => s.key) : row.screens;
 
               return (
@@ -672,9 +705,9 @@ export default function Users() {
                       <button
                         type="button"
                         className="icon-btn ghost"
-                        title={`Edit ${row.username}`}
+                        title={locked ? ADMIN_LOCKED : `Edit ${row.username}`}
                         aria-label={`Edit ${row.username}`}
-                        disabled={busy === row.id}
+                        disabled={busy === row.id || locked}
                         onClick={() => {
                           setFormError('');
                           setForm({ ...row, password: '' });
@@ -686,9 +719,9 @@ export default function Users() {
                       <button
                         type="button"
                         className="icon-btn ghost"
-                        title={`Reset the password for ${row.username}`}
+                        title={locked ? ADMIN_LOCKED : `Reset the password for ${row.username}`}
                         aria-label={`Reset the password for ${row.username}`}
-                        disabled={busy === row.id}
+                        disabled={busy === row.id || locked}
                         onClick={() => {
                           setFormError('');
                           setResetting(row);
@@ -700,9 +733,11 @@ export default function Users() {
                       <button
                         type="button"
                         className="ghost ghost--sm"
-                        disabled={busy === row.id || isSelf}
+                        disabled={busy === row.id || isSelf || locked}
                         title={
-                          isSelf
+                          locked
+                            ? ADMIN_LOCKED
+                            : isSelf
                             ? 'You cannot deactivate the account you are signed in as.'
                             : row.isActive
                               ? `Stop ${row.username} signing in`
@@ -717,12 +752,14 @@ export default function Users() {
                         type="button"
                         className="icon-btn ghost icon-btn--danger"
                         title={
-                          isSelf
-                            ? 'You cannot delete the account you are signed in as.'
-                            : `Delete ${row.username}`
+                          locked
+                            ? ADMIN_LOCKED
+                            : isSelf
+                              ? 'You cannot delete the account you are signed in as.'
+                              : `Delete ${row.username}`
                         }
                         aria-label={`Delete ${row.username}`}
-                        disabled={busy === row.id || isSelf}
+                        disabled={busy === row.id || isSelf || locked}
                         onClick={() => removeUser(row)}
                       >
                         <IconTrash size={16} />
@@ -734,7 +771,7 @@ export default function Users() {
             })}
           </tbody>
         </table>
-      </div>
+      </TableFrame>
 
       <p className="table__note">
         <IconUsers size={14} /> Deactivating is checked on every request, not only at sign-in, so an

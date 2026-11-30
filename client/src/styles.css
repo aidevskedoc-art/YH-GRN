@@ -1,58 +1,40 @@
 /* ==========================================================================
    Yashoda Hospitals - GRN Reconciliation
-   Design system: brand tokens, materials, app shell, and shared components.
+   Design system: tokens, surfaces, app shell, and shared components.
 
    ---------------------------------------------------------------------------
-   THE MATERIAL IDEA
+   THE IDEA: INK AND DAYLIGHT
    ---------------------------------------------------------------------------
-   The app is staged like a photographed object: a dark drape of cloth as the
-   room, and cast-concrete slabs standing on it holding the numbers. Three
-   assets do the whole job, and nothing here is decoration for its own sake -
-   each layer is solving a legibility problem the flat version had.
+   Two skins over one set of components. Dark is a deep blue-black ink; light
+   is a cool, slightly blue daylight white. Both are nearly colourless, and
+   that is on purpose. The screens are full of rupee amounts and status pills.
+   The brand orange (#f58633, taken from the hospital app icon) and the four
+   status colours are the only colours that carry meaning, so the ground stays
+   quiet and lets them stand out.
 
-     assets/bg-drape-dark.svg   the room. Soft folds of cloth lit from the top
-     assets/bg-drape-light.svg  right, with the brand orange bleeding in as the
-                                only light source in the scene. Fixed to the
-                                viewport, so the page slides over a still room
-                                instead of dragging its own background along.
+   Depth comes from three layers, all set as tokens below:
 
-     assets/wall-grain.svg      the material. A seamless concrete tile that is
-                                mid-grey on average, so it is BLENDED into a
-                                surface colour rather than painted over it -
-                                which is why one tile can skin both the warm
-                                dark slabs and the pale plaster of the light
-                                theme without a second asset.
+     the aurora   A few big soft radial gradients (brand orange, indigo, teal)
+                  that drift slowly behind everything, on a fixed layer, with a
+                  faint dot grid over them. They give the page some warmth
+                  without putting a picture behind the numbers.
 
-   Every panel is a slab: a lit chamfer along its top edge, a shaded underside,
-   and a solid extruded lip beneath it (`0 Npx 0 -1px`) that gives the card real
-   thickness rather than a drop shadow pretending to. The lip is what separates
-   a card from the drape behind it; a blurred shadow alone disappears against a
-   dark, textured ground.
+     the glass    Panels are translucent, with a faint diagonal sheen (--face)
+                  and a light hairline along the top edge (--lip). Only the
+                  chrome (rail, top bar, dialogs) uses backdrop blur. A blur
+                  behind every table would cost a repaint on every scroll.
 
-   ---------------------------------------------------------------------------
-   WHY THE GROUND IS WARM
-   ---------------------------------------------------------------------------
-   The skin follows the house style set by the Non-erg Pendings tool, so the two
-   finance apps read as one product: a warm dark ground (espresso and taupe
-   rather than navy or near-black), generously rounded panels that float as
-   cards, pill buttons, and the brand orange #f58633 sampled from the hospital
-   app icon.
+     the glow     Emphasis is a coloured shadow, not a heavier border. The
+                  primary button, the active nav item and the selected stat
+                  card each cast their own colour onto the surface around them.
 
-   The ground is warm on purpose. The brand orange is a warm colour, and on a
-   cool navy - its direct complement - every accent has to fight the page to be
-   seen. On a brown of the same hue family the orange is simply the saturated
-   end of the page's own colour, so it reads as emphasis rather than as an
-   alarm, and the status colours get the contrast budget spent on THEM.
+   Colour lives in one of the two palettes below and is only ever used through
+   a token, so a component written once works in both skins. Dark is the
+   default and sits on bare :root, so a missing data-theme attribute still
+   lands on the intended design.
 
-   A warm dark ground has less headroom than a near-black one: #130e0a is a
-   colour rather than an absence of one, so the surfaces have to step up in
-   visible increments or they smear together. Every neutral carries the same
-   hue, because one grey rung in a warm ladder reads as dirt on the screen.
-
-   Colour lives in one of the two palettes below and is only ever consumed
-   through a token, so a component written once works in both skins. Dark is the
-   default and sits on bare :root, so a missing data-theme attribute - a failed
-   inline bootstrap, a saved page - still lands on the intended design.
+   --bg has to match index.html's pre-paint literal and theme.js's theme-color.
+   No token can reach either of those, so all three are kept in step by hand.
    ========================================================================== */
 
 :root {
@@ -60,36 +42,33 @@
      its variants travel. On a dark ground the "strong" tint has to get LIGHTER
      to stay legible, so --brand-700 is a highlight here and a shadow in light. */
   --brand: #f58633;
-  --brand-600: #ff9448;
-  --brand-700: #ffab6e;
-  --brand-200: rgba(245, 134, 51, 0.30);
+  --brand-600: #ff9a52;
+  --brand-700: #ffb27a;
+  --brand-200: rgba(245, 134, 51, 0.32);
   --brand-100: rgba(245, 134, 51, 0.18);
   --brand-50: rgba(245, 134, 51, 0.10);
 
-  /* The chrome ink - used where something sits BELOW the page rather than on
-     it (the rail, the login aside). Umber: the same hue, taken almost to black. */
-  --umber-900: #0d0906;
-  --umber-800: #171009;
-  --umber-700: #241a11;
+  /* The second hue. Used only in gradients and the aurora, never to mean
+     anything: indigo is far enough round the wheel from the orange that the
+     two blend through a warm violet rather than through mud. */
+  --accent: #8b7bff;
+  --accent-soft: rgba(139, 123, 255, 0.18);
 
-  /* Neutrals - an elevation ladder, not a set of near-identical darks. Each
-     rung is a visible step up in lightness AND a step up the page.
+  --grad-brand: linear-gradient(135deg, #ffb057 0%, #f58633 46%, #ec5f2a 100%);
+  --grad-brand-soft: linear-gradient(135deg, rgba(245, 134, 51, 0.22) 0%, rgba(139, 123, 255, 0.10) 100%);
+  --grad-accent: linear-gradient(90deg, #ffb057 0%, #f58633 35%, #ff6f91 70%, #8b7bff 100%);
+  --grad-title: linear-gradient(95deg, #ffffff 0%, #c9d1e0 100%);
+  --grad-hairline: linear-gradient(90deg, transparent, rgba(245, 134, 51, 0.65) 30%, rgba(139, 123, 255, 0.55) 70%, transparent);
 
-     They are translucent rather than solid so the drape shows faintly through
-     a slab, the way light passes the edge of a thick sheet. The alpha stays
-     high (0.90+) because these panels carry dense numeric tables, and anything
-     more transparent puts the fold of a curtain behind a column of rupees.
-
-     --bg is the ground the drape plate is painted on, so it is only ever seen
-     if that SVG fails to load - but it has to match the plate, and it has to
-     match index.html's pre-paint literal and theme.js's theme-color. No token
-     can reach either of those, so all three are kept in step by hand. */
-  --bg: #130e0a;
-  --surface: rgba(40, 32, 24, 0.90);
-  --surface-2: rgba(54, 43, 33, 0.92);
-  --surface-3: rgba(67, 54, 40, 0.94);
-  --border: #4b3d2d;
-  --border-strong: #64533e;
+  /* Neutrals - an elevation ladder, each rung a visible step up the page.
+     Translucent so the aurora warms a panel slightly. The alpha stays high
+     because these panels carry dense numeric tables. */
+  --bg: #0a0d14;
+  --surface: rgba(20, 25, 36, 0.84);
+  --surface-2: rgba(28, 34, 48, 0.90);
+  --surface-3: rgba(38, 45, 62, 0.94);
+  --border: rgba(148, 163, 194, 0.15);
+  --border-strong: rgba(148, 163, 194, 0.28);
 
   /* The table's own ground, in its four states: normal row, alternate row,
      hovered row, header band.
@@ -97,48 +76,42 @@
      Opaque, unlike the panel it sits in. The frozen GRN No column has the rest
      of its row sliding underneath it, so that column has to paint something
      solid -- and a solid fill can only match what is beside it if what is
-     beside it is solid too. The panel's face is a diagonal gradient, which no
-     flat colour matches anywhere but one point along it; so the table lays its
-     own flat ground over that gradient and every cell, pinned or not, takes its
-     colour from these four and from nowhere else.
+     beside it is solid too. Every cell, pinned or not, takes its colour from
+     these four and from nowhere else.
 
-     The values are the old translucent tones composited down over --surface and
-     --bg, so the table reads as it did. Change --surface, --bg or --brand-50 and
-     these have to be worked out again by hand: CSS cannot compute a composite. */
-  --table-bg: #261e17;
-  --table-bg-alt: #2b231c;
-  --table-bg-hover: #3d2a1c;
-  --table-head-bg: #413527;
+     The hover tone is --brand-50 composited over --table-bg by hand. Change
+     either and it has to be worked out again: CSS cannot compute a composite. */
+  --table-bg: #121722;
+  --table-bg-alt: #161c28;
+  --table-bg-hover: #292224;
+  --table-head-bg: #1b2231;
 
-  /* Cream, not white. #fff on warm brown reads blue-ish and harsh - the eye
-     takes the ground as neutral and pushes everything else the other way. */
-  --text: #f6efe2;
-  --text-2: #cdbfa9;
-  --muted: #a4957f;
-  --placeholder: #7e7160;
-  --scroll-thumb: #4e4132;
-  --scroll-thumb-hover: #66553f;
+  --text: #e9edf5;
+  --text-2: #b8c0cf;
+  --muted: #8a94a8;
+  --placeholder: #5f6a7e;
+  --scroll-thumb: #2a3244;
+  --scroll-thumb-hover: #3b465c;
 
   /* Semantic. Saturated foregrounds over translucent fills, so a status pill
      tints the panel it lands on instead of punching a light hole in it. */
-  --ok: #4fd39b;
-  --ok-soft: rgba(79, 211, 155, 0.14);
-  --ok-line: rgba(79, 211, 155, 0.32);
-  --danger: #f9706e;
-  --danger-soft: rgba(249, 112, 110, 0.14);
-  --danger-line: rgba(249, 112, 110, 0.34);
+  --ok: #34d399;
+  --ok-soft: rgba(52, 211, 153, 0.13);
+  --ok-line: rgba(52, 211, 153, 0.32);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.13);
+  --danger-line: rgba(248, 113, 113, 0.34);
   /* The filled variant, for the one button in a confirmation panel that goes
-     through with it. The soft pair above tints a surface; this one IS the
-     surface, so it needs a body the translucent fill cannot give it. */
-  --danger-solid: #e2564f;
-  --danger-solid-top: #f4736c;
-  --danger-solid-bottom: #c8433d;
-  --warn: #efc84e;
-  --warn-soft: rgba(239, 200, 78, 0.14);
-  --warn-line: rgba(239, 200, 78, 0.32);
-  --info: #6cb6f5;
-  --info-soft: rgba(108, 182, 245, 0.14);
-  --info-line: rgba(108, 182, 245, 0.34);
+     through with it. */
+  --danger-solid: #e5484d;
+  --danger-solid-top: #f5686c;
+  --danger-solid-bottom: #c73a3f;
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.13);
+  --warn-line: rgba(251, 191, 36, 0.32);
+  --info: #60a5fa;
+  --info-soft: rgba(96, 165, 250, 0.13);
+  --info-line: rgba(96, 165, 250, 0.34);
 
   /* The three reconciliation states. Pending is the one the report exists to
      surface, so it takes the warning colour rather than the danger one: it is
@@ -153,48 +126,55 @@
   --st-review-soft: var(--info-soft);
   --st-review-line: var(--info-line);
 
-  --shadow-1: 0 2px 4px rgba(9, 5, 2, 0.40), 0 6px 16px rgba(9, 5, 2, 0.32);
-  --shadow-2: 0 4px 10px rgba(9, 5, 2, 0.46), 0 18px 44px rgba(9, 5, 2, 0.52);
-  --shadow-3: 0 24px 60px rgba(9, 5, 2, 0.62);
-  --ring: 0 0 0 3px rgba(245, 134, 51, 0.34);
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.40), 0 4px 12px rgba(0, 0, 0, 0.24);
+  --shadow-2: 0 1px 2px rgba(0, 0, 0, 0.30), 0 18px 40px -14px rgba(0, 0, 0, 0.60);
+  --shadow-3: 0 32px 80px -24px rgba(0, 0, 0, 0.78);
+  --glow-brand: 0 10px 28px -8px rgba(245, 134, 51, 0.60);
+  --ring: 0 0 0 3px rgba(245, 134, 51, 0.36);
 
-  --scrim: rgba(9, 5, 2, 0.70);
+  --scrim: rgba(3, 5, 10, 0.64);
 
   /* --- Materials -------------------------------------------------------- */
 
-  /* The room, and the fixed vignette that sits over it. The vignette is what
-     stops the drape competing with the content: it drains the corners so the
-     eye lands on the lit centre where the slabs are. It is cast in the same
-     espresso the plate is, because it is part of the same background layer -
-     a neutral black vignette over a warm plate greys out all four corners of
-     it, which reads as the image being dirty rather than as falloff. */
-  --room: url('./assets/bg-drape-dark.svg');
-  --room-vignette: radial-gradient(118% 88% at 68% 4%, rgba(6, 4, 2, 0) 30%, rgba(6, 4, 2, 0.34) 76%, rgba(3, 2, 1, 0.62) 100%);
+  /* The drifting light behind the page. Three blobs rather than one wash, so
+     the page is never lit evenly from edge to edge. */
+  --aurora-1: rgba(245, 134, 51, 0.20);
+  --aurora-2: rgba(124, 108, 255, 0.17);
+  --aurora-3: rgba(45, 212, 191, 0.09);
+  --grid-dot: rgba(148, 163, 194, 0.08);
 
-  /* The concrete. --tex-blend is the whole trick: `overlay` on a dark slab
-     lets the tile's light flecks lift and its dark flecks bite, around an
-     average that leaves the surface colour where the palette put it. */
-  --tex: url('./assets/wall-grain.svg');
-  --tex-size: 420px;
-  --tex-blend: overlay;
+  /* The sheen on a panel, lit from the top left. Components override --face
+     locally where they need a different light (the table header) and keep the
+     rest of the surface rule. */
+  --face: linear-gradient(160deg, rgba(255, 255, 255, 0.05) 0%, rgba(255, 255, 255, 0.012) 42%, rgba(0, 0, 0, 0.10) 100%);
 
-  /* The cast face of a slab, lit from the same top-right the drape is. Panels
-     override --face locally where they need a different pour (the rail, the
-     table header) and inherit the texture plumbing unchanged. */
-  --face: linear-gradient(152deg, rgba(120, 98, 74, 0.34) 0%, rgba(58, 46, 34, 0.16) 38%, rgba(12, 8, 5, 0.30) 100%);
+  /* The top-edge highlight of a panel. --edge and --edge-h are the hard
+     "thickness" lip under a panel. This skin has no lip, so they are zeroed
+     rather than removed: the shadow lists that use them stay valid. */
+  --lip: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --edge: transparent;
+  --edge-h: 0px;
 
-  /* The edges of a slab, kept separate so a component can take the chamfer
-     without the thickness (the top bar) or both (a card). */
-  --lip: inset 0 1px 0 rgba(255, 226, 195, 0.13), inset 0 -1px 0 rgba(0, 0, 0, 0.42);
-  --edge: rgba(10, 6, 3, 0.92);
-  --edge-h: 7px;
+  --glass: saturate(160%) blur(20px);
 
-  --glass: saturate(135%) blur(18px);
+  /* The rail and the top bar: glass over the aurora. */
+  --rail-bg: rgba(9, 12, 19, 0.74);
+  --rail-text: #a9b2c3;
+  --rail-strong: #f3f6fb;
+  --rail-muted: #69748a;
+  --rail-hover: rgba(148, 163, 194, 0.09);
+  --rail-line: rgba(148, 163, 194, 0.12);
+  --topbar-bg: rgba(11, 15, 23, 0.66);
+
+  /* --- Motion. One pair of curves for the whole app, so every piece of motion
+     reads as one system. */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 
   /* --- Geometry */
   --r-sm: 8px;
-  --r: 14px;
-  --r-lg: 22px;
+  --r: 12px;
+  --r-lg: 18px;
   --r-pill: 999px;
   --sidebar-w: 258px;
   --sidebar-w-collapsed: 76px;
@@ -203,80 +183,86 @@
 
 /* ------------------------------------------------------------------
    Palette - light skin
-
-   The same concrete tile, blended with `soft-light` instead of `overlay`.
-   Overlay on a pale surface blows the light flecks out to white and the
-   plaster turns to static; soft-light keeps the grain as tooth in the
-   surface, which is what a limewashed wall actually looks like.
    ------------------------------------------------------------------ */
 
 [data-theme="light"] {
   --brand: #f58633;
-  --brand-600: #dd6f1b;
-  --brand-700: #b95a10;
-  --brand-200: #f6d3ac;
-  --brand-100: #fae5cd;
-  --brand-50: #fbeeda;
+  --brand-600: #e8731c;
+  --brand-700: #c25a0c;
+  --brand-200: #fcd5b3;
+  --brand-100: #fde6d2;
+  --brand-50: #fff3e8;
 
-  --umber-900: #241b12;
-  --umber-800: #33271b;
-  --umber-700: #453626;
+  --accent: #6d5dfc;
+  --accent-soft: rgba(109, 93, 252, 0.12);
 
-  /* Paper, not screen. The page takes the tone of an unbleached sheet; the
-     cards are cream, one clear step above it. Nothing here is pure #fff. */
-  --bg: #ece3d3;
-  --surface: rgba(253, 248, 238, 0.90);
-  --surface-2: rgba(247, 239, 224, 0.94);
-  --surface-3: rgba(240, 229, 210, 0.96);
-  --border: #e0d3bd;
-  --border-strong: #c9b79b;
+  --grad-brand: linear-gradient(135deg, #ff9f4a 0%, #f07a22 48%, #dc5d14 100%);
+  --grad-brand-soft: linear-gradient(135deg, rgba(245, 134, 51, 0.14) 0%, rgba(109, 93, 252, 0.07) 100%);
+  --grad-accent: linear-gradient(90deg, #f08a2c 0%, #e8661a 35%, #e2466e 70%, #6d5dfc 100%);
+  --grad-title: linear-gradient(95deg, #0f172a 0%, #3f4b5f 100%);
+  --grad-hairline: linear-gradient(90deg, transparent, rgba(245, 134, 51, 0.55) 30%, rgba(109, 93, 252, 0.40) 70%, transparent);
 
-  /* The same four, flattened over the paper. See the dark set above. */
-  --table-bg: #fbf6eb;
-  --table-bg-alt: #f6f1e5;
-  --table-bg-hover: #fbeeda;
-  --table-head-bg: #f0e6d3;
+  /* White cards on a cool daylight page. Nothing is flat grey: every neutral
+     carries a hint of blue, so the orange reads warmer against it. */
+  --bg: #f3f5fa;
+  --surface: rgba(255, 255, 255, 0.86);
+  --surface-2: rgba(248, 250, 253, 0.96);
+  --surface-3: rgba(236, 240, 247, 0.98);
+  --border: #e2e7f0;
+  --border-strong: #cdd5e2;
 
-  --text: #2a231b;
-  --text-2: #5a4e40;
-  --muted: #8b7c69;
-  --placeholder: #ab9d8a;
-  --scroll-thumb: #cfc0a8;
-  --scroll-thumb-hover: #b3a086;
+  /* The same four, flattened over white. See the dark set above. */
+  --table-bg: #ffffff;
+  --table-bg-alt: #f8fafd;
+  --table-bg-hover: #fff5ec;
+  --table-head-bg: #f2f5fa;
 
-  /* Soft fills are warmed towards the paper they land on. A cool #e6f5ed chip
-     on a cream card reads as a hole punched through to a different document. */
-  --ok: #12704a;
-  --ok-soft: #e7f1e3;
-  --ok-line: #bdd8bb;
-  --danger: #b93a2c;
-  --danger-soft: #fbe9e1;
-  --danger-line: #f0c9ba;
-  --danger-solid: #b93a2c;
-  --danger-solid-top: #cc4a37;
-  --danger-solid-bottom: #9d2e21;
-  --warn: #8a6212;
-  --warn-soft: #f9eed6;
-  --warn-line: #e8d3a4;
-  --info: #1f5fae;
-  --info-soft: #e9eef7;
-  --info-line: #c6d6ec;
+  --text: #0f172a;
+  --text-2: #3f4b5f;
+  --muted: #64748b;
+  --placeholder: #94a3b8;
+  --scroll-thumb: #cbd3e0;
+  --scroll-thumb-hover: #a9b4c6;
 
-  --shadow-1: 0 1px 2px rgba(58, 40, 22, 0.05), 0 1px 3px rgba(58, 40, 22, 0.07);
-  --shadow-2: 0 2px 4px rgba(58, 40, 22, 0.06), 0 8px 20px rgba(58, 40, 22, 0.11);
-  --shadow-3: 0 18px 48px rgba(40, 26, 12, 0.20);
-  --ring: 0 0 0 3px rgba(245, 134, 51, 0.26);
+  --ok: #0c8f63;
+  --ok-soft: #e5f6ef;
+  --ok-line: #b3e3cf;
+  --danger: #d23b3b;
+  --danger-soft: #fdeded;
+  --danger-line: #f5c6c6;
+  --danger-solid: #dc3b3b;
+  --danger-solid-top: #ee5a5a;
+  --danger-solid-bottom: #bd2f2f;
+  --warn: #a8570a;
+  --warn-soft: #fdf3e2;
+  --warn-line: #f2d7a6;
+  --info: #2563eb;
+  --info-soft: #eaf1fe;
+  --info-line: #c5d7fb;
 
-  --scrim: rgba(40, 26, 12, 0.44);
+  --shadow-1: 0 1px 2px rgba(15, 23, 42, 0.05), 0 2px 6px rgba(15, 23, 42, 0.05);
+  --shadow-2: 0 1px 2px rgba(15, 23, 42, 0.05), 0 14px 34px -14px rgba(15, 23, 42, 0.16);
+  --shadow-3: 0 32px 70px -22px rgba(15, 23, 42, 0.30);
+  --glow-brand: 0 10px 24px -8px rgba(240, 122, 34, 0.50);
+  --ring: 0 0 0 3px rgba(245, 134, 51, 0.28);
 
-  --room: url('./assets/bg-drape-light.svg');
-  --room-vignette: radial-gradient(115% 85% at 68% 4%, rgba(120, 96, 62, 0) 30%, rgba(120, 96, 62, 0.16) 76%, rgba(96, 76, 48, 0.28) 100%);
+  --scrim: rgba(15, 23, 42, 0.36);
 
-  --tex-blend: soft-light;
-  --face: linear-gradient(152deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 251, 243, 0.30) 40%, rgba(174, 152, 120, 0.16) 100%);
+  --aurora-1: rgba(245, 134, 51, 0.15);
+  --aurora-2: rgba(109, 93, 252, 0.10);
+  --aurora-3: rgba(20, 184, 166, 0.08);
+  --grid-dot: rgba(15, 23, 42, 0.06);
 
-  --lip: inset 0 1px 0 rgba(255, 255, 255, 0.85), inset 0 -1px 0 rgba(120, 96, 62, 0.14);
-  --edge: rgba(186, 165, 134, 0.85);
+  --face: linear-gradient(160deg, rgba(255, 255, 255, 0.90) 0%, rgba(255, 255, 255, 0.35) 50%, rgba(238, 242, 250, 0.50) 100%);
+  --lip: inset 0 1px 0 rgba(255, 255, 255, 0.95);
+
+  --rail-bg: rgba(255, 255, 255, 0.74);
+  --rail-text: #475569;
+  --rail-strong: #0f172a;
+  --rail-muted: #94a3b8;
+  --rail-hover: rgba(15, 23, 42, 0.05);
+  --rail-line: #e2e7f0;
+  --topbar-bg: rgba(255, 255, 255, 0.70);
 }
 
 /* ==========================================================================
@@ -287,20 +273,19 @@
 
 html, body, #root { height: 100%; }
 
+/* The ground is painted on html, not body. The aurora below is a fixed
+   pseudo-element at z-index -1. That puts it above the root background but
+   below any in-flow background, so a background on body would cover it. */
+html {
+  background-color: var(--bg);
+  color-scheme: dark;
+}
+html[data-theme="light"] { color-scheme: light; }
+
 body {
   margin: 0;
   color: var(--text);
-
-  /* The room. Fixed attachment so the drape belongs to the window rather than
-     to the document - scrolling a long pending list must not drag the folds up
-     with it, or the slabs stop reading as objects standing in front of them.
-     The vignette rides on the same fixed layer for the same reason. */
-  background-color: var(--bg);
-  background-image: var(--room-vignette), var(--room);
-  background-size: cover, cover;
-  background-position: center, center top;
-  background-repeat: no-repeat, no-repeat;
-  background-attachment: fixed, fixed;
+  background: transparent;
 
   /* Poppins matches the house style but is not fetched from a CDN - this tool
      has to keep working on a hospital network with no outbound internet - so it
@@ -312,6 +297,39 @@ body {
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+/* The aurora. Oversized by 20vmax on every side so the drift never pulls an
+   edge into view, and moved with transform only, which the compositor can
+   animate without repainting the page above it. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: -20vmax;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(40vmax 30vmax at 76% 16%, var(--aurora-1), transparent 70%),
+    radial-gradient(36vmax 30vmax at 16% 84%, var(--aurora-2), transparent 70%),
+    radial-gradient(30vmax 26vmax at 50% 52%, var(--aurora-3), transparent 70%);
+  animation: aurora 42s ease-in-out infinite alternate;
+}
+/* A dot grid over the aurora, faded out towards the bottom of the window. */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image: radial-gradient(var(--grid-dot) 1px, transparent 1.2px);
+  background-size: 22px 22px;
+  -webkit-mask-image: radial-gradient(ellipse 90% 70% at 50% 0%, #000 20%, transparent 75%);
+  mask-image: radial-gradient(ellipse 90% 70% at 50% 0%, #000 20%, transparent 75%);
+}
+@keyframes aurora {
+  0% { transform: translate3d(0, 0, 0) rotate(0deg) scale(1); }
+  50% { transform: translate3d(-4vmax, 3vmax, 0) rotate(8deg) scale(1.08); }
+  100% { transform: translate3d(3vmax, -2vmax, 0) rotate(-5deg) scale(1.02); }
 }
 
 code, .mono {
@@ -334,22 +352,18 @@ code, .mono {
 :focus-visible { outline: none; box-shadow: var(--ring); border-radius: var(--r-sm); }
 
 /* ==========================================================================
-   The cast surface
+   The panel surface
 
-   One rule skins every panel in the app. The texture is layer 1 and the cast
-   face is layer 2, so `background-blend-mode: var(--tex-blend), normal` blends
-   the concrete INTO the face and the face onto the panel's own colour. Two
-   layers and two blend values, deliberately: the list repeats to fill extra
-   layers, so a third background on any of these would silently be blended too.
-   A panel that needs a tint on top of the concrete uses an inset shadow (see
-   --stat-tint) rather than a third layer.
+   One rule gives every panel its sheen. Panels that need a different light
+   override --face locally instead of restating the background.
    ========================================================================== */
 
 .card,
 .stat,
 .table-wrap,
 .empty--page,
-.toolbar__tabs,
+.loading,
+.table-loader__pill,
 .drop,
 .topbar,
 .sidebar,
@@ -357,10 +371,8 @@ code, .mono {
 .sheet__panel,
 .ped__face,
 .table th {
-  background-image: var(--tex), var(--face);
-  background-size: var(--tex-size) var(--tex-size), auto;
-  background-repeat: repeat, no-repeat;
-  background-blend-mode: var(--tex-blend), normal;
+  background-image: var(--face);
+  background-repeat: no-repeat;
 }
 
 /* ==========================================================================
@@ -368,10 +380,11 @@ code, .mono {
    ========================================================================== */
 
 .app-shell {
+  position: relative;
   display: grid;
   grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
   min-height: 100vh;
-  transition: grid-template-columns 0.18s ease;
+  transition: grid-template-columns 0.32s var(--ease-out);
 }
 .app-shell.collapsed { grid-template-columns: var(--sidebar-w-collapsed) minmax(0, 1fr); }
 
@@ -381,26 +394,28 @@ code, .mono {
   height: 100vh;
   display: flex;
   flex-direction: column;
-  /* The rail is the one slab standing edge-on to the room, so it is poured
-     darker than the cards and lit only along its inner edge. */
-  --face: linear-gradient(180deg, rgba(46, 33, 21, 0.72) 0%, rgba(13, 9, 6, 0.86) 100%);
-  background-color: rgba(11, 8, 5, 0.72);
+  --face: linear-gradient(180deg, rgba(245, 134, 51, 0.07) 0%, transparent 28%, transparent 72%, rgba(124, 108, 255, 0.07) 100%);
+  background-color: var(--rail-bg);
   -webkit-backdrop-filter: var(--glass);
   backdrop-filter: var(--glass);
-  box-shadow: inset -1px 0 0 rgba(255, 226, 195, 0.09), 12px 0 40px rgba(6, 3, 1, 0.45);
-  color: #fff;
+  border-right: 1px solid var(--rail-line);
+  color: var(--rail-strong);
   overflow: hidden;
   z-index: 40;
 }
-/* A warm glow at the top of the rail, so the darkest surface in the app still
-   carries the brand hue rather than reading as a black bar. */
+/* A slow brand glow at the top of the rail, so the chrome carries the brand
+   hue without a coloured bar. */
 .sidebar::before {
   content: "";
   position: absolute;
   inset: -40% -60% auto -40%;
-  height: 320px;
-  background: radial-gradient(circle at 30% 30%, rgba(245, 134, 51, 0.26), transparent 62%);
+  height: 340px;
+  background: radial-gradient(circle at 30% 30%, rgba(245, 134, 51, 0.24), transparent 62%);
   pointer-events: none;
+  animation: breathe 9s ease-in-out infinite;
+}
+[data-theme="light"] .sidebar::before {
+  background: radial-gradient(circle at 30% 30%, rgba(245, 134, 51, 0.16), transparent 62%);
 }
 
 .sidebar-head {
@@ -410,18 +425,18 @@ code, .mono {
   gap: 8px;
   height: var(--topbar-h);
   padding: 0 14px 0 18px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  border-bottom: 1px solid var(--rail-line);
   flex: none;
 }
 
 .brand-lockup { display: flex; align-items: center; gap: 10px; min-width: 0; }
-/* The mark is a physical tile on the rail rather than a floating PNG: a lit
-   top edge and a shadow beneath give it the same thickness as everything else. */
 .brand-lockup img {
   flex: none;
-  border-radius: 7px;
-  box-shadow: 0 1px 0 rgba(255, 226, 195, 0.22), 0 3px 8px rgba(0, 0, 0, 0.5);
+  border-radius: 8px;
+  filter: drop-shadow(0 4px 10px rgba(245, 134, 51, 0.35));
+  transition: transform 0.5s var(--ease-spring);
 }
+.brand-lockup:hover img { transform: rotate(-8deg) scale(1.06); }
 .brand-text { display: flex; flex-direction: column; line-height: 1.2; min-width: 0; }
 .brand-name {
   font-weight: 650;
@@ -431,26 +446,45 @@ code, .mono {
   text-overflow: ellipsis;
 }
 .brand-sub { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
-.brand-lockup.on-dark .brand-name { color: #fff; }
-.brand-lockup.on-dark .brand-sub { color: rgba(255, 255, 255, 0.55); }
+.brand-lockup.on-dark .brand-name { color: var(--rail-strong); }
+.brand-lockup.on-dark .brand-sub { color: var(--rail-muted); }
 
+/* Sits on the seam between the rail and the page, half over each -- which is
+   why it is a sibling of .sidebar in AppShell.jsx rather than nested inside
+   it: .sidebar is overflow:hidden to contain its own glow, and that would clip
+   the half meant to poke past the rail's edge.
+
+   z-index sits above both .sidebar (40) and .topbar (30, inside .app-main)
+   so the button is never painted over by either as they scroll or animate. */
 .rail-toggle {
-  margin-left: auto;
-  flex: none;
+  position: fixed;
+  top: calc(var(--topbar-h) / 2);
+  left: calc(var(--sidebar-w) - 12px);
+  transform: translateY(-50%);
+  z-index: 41;
   display: grid;
   place-items: center;
   width: 24px;
   height: 24px;
   padding: 0;
-  border-radius: var(--r-sm);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.06);
-  color: rgba(255, 255, 255, 0.72);
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-3);
+  color: var(--text-2);
   cursor: pointer;
-  box-shadow: none;
-  transition: background 0.14s, color 0.14s;
+  box-shadow: var(--shadow-1);
+  transition: left 0.32s var(--ease-out), background 0.2s, color 0.2s, border-color 0.2s,
+    transform 0.3s var(--ease-spring);
 }
-.rail-toggle:hover { background: var(--brand-200); color: #fff; }
+.rail-toggle:hover {
+  background: var(--grad-brand);
+  border-color: transparent;
+  color: #fff;
+  transform: translateY(-50%) scale(1.12);
+}
+/* Follows the rail's own width when collapsed, same transition as the grid
+   columns it tracks (see .app-shell.collapsed) so the two move together. */
+.app-shell.collapsed .rail-toggle { left: calc(var(--sidebar-w-collapsed) - 12px); }
 
 .sidenav {
   position: relative;
@@ -461,15 +495,77 @@ code, .mono {
   flex-direction: column;
   gap: 3px;
 }
-.nav-section {
+/* --- the links' dropdown
+   Every rail link sits under one control. It wears the caption's type -- small,
+   spaced, upper-case -- because it is still the heading of the group; what is
+   added is a caret and the hover of something you can press. The selectors are
+   scoped to .sidenav so they outweigh the global `button:hover:not(:disabled)`,
+   which would otherwise paint a page-surface background onto the dark rail. */
+.sidenav .nav-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-bottom: 2px;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: var(--r);
+  background: transparent;
+  box-shadow: none;
+  color: #a9b2c3;
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.13em;
   text-transform: uppercase;
-  color: rgba(255, 255, 255, 0.42);
-  padding: 16px 12px 6px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease;
 }
-.nav-section:first-child { padding-top: 2px; }
+.sidenav .nav-group:hover { background: var(--rail-hover); border-color: transparent; color: var(--rail-strong); }
+.sidenav .nav-group:focus-visible { outline: none; color: var(--rail-strong); box-shadow: var(--ring); }
+.nav-group__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-group__caret {
+  margin-left: auto;
+  flex: none;
+  opacity: 0.8;
+  transition: transform 0.32s var(--ease-spring);
+}
+.sidenav .nav-group.is-open .nav-group__caret { transform: rotate(180deg); }
+.sidenav .nav-group:hover .nav-group__caret { opacity: 1; }
+
+/* The reveal. A row of `0fr` collapses the list to nothing and `1fr` lets it
+   take its natural height, so the panel opens to exactly the height of the
+   links it holds -- no max-height guess that clips a ninth entry or leaves the
+   animation idling past the last one. */
+.nav-group__items {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.34s var(--ease-out), opacity 0.24s ease;
+  opacity: 0;
+}
+.nav-group.is-open + .nav-group__items { grid-template-rows: 1fr; opacity: 1; }
+
+/* The links held out of the dropdown. They keep the group's spacing so the
+   rail still reads as one column, and a hairline marks where the group ends
+   rather than a second caption -- there is only one heading in this rail, and
+   naming these would imply the dropdown could be closed to hide them too. */
+.sidenav__loose { display: flex; flex-direction: column; gap: 3px; }
+/* .sidenav__loose.has-rule {
+  margin-top: 9px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rail-line);
+} */
+.nav-group__list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-height: 0;
+  /* The active marker hangs 12px into the rail's padding, so the clipping box
+     is opened on that side and the row put back where it was. */
+  overflow: hidden;
+  margin: 0 -12px;
+  padding: 0 12px;
+}
 
 .nav-item {
   position: relative;
@@ -478,20 +574,23 @@ code, .mono {
   gap: 12px;
   padding: 10px 12px;
   border-radius: var(--r);
-  color: rgba(255, 255, 255, 0.76);
+  color: var(--rail-text);
   font-weight: 550;
   text-decoration: none;
   white-space: nowrap;
-  transition: background 0.14s, color 0.14s, box-shadow 0.14s;
+  isolation: isolate;
+  transition: background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
 }
-.nav-item:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
-.nav-item svg { flex: none; opacity: 0.9; }
+.nav-item:hover { background: var(--rail-hover); color: var(--rail-strong); }
+.nav-item svg { flex: none; opacity: 0.9; transition: transform 0.35s var(--ease-spring), color 0.2s ease; }
+.nav-item:hover svg { transform: translateX(2px) scale(1.08); }
 .nav-item.active {
-  background: linear-gradient(90deg, rgba(245, 134, 51, 0.26), rgba(245, 134, 51, 0.05));
-  color: #fff;
-  /* Chiselled in, not stuck on: light on the top edge, shadow underneath. */
-  box-shadow: inset 0 1px 0 rgba(255, 210, 170, 0.22), inset 0 -1px 0 rgba(0, 0, 0, 0.34);
+  background: linear-gradient(90deg, var(--brand-100), rgba(245, 134, 51, 0.02));
+  color: var(--rail-strong);
+  box-shadow: inset 0 0 0 1px var(--brand-100);
 }
+/* The active marker: a lit bar on the rail's edge that grows in when the
+   route changes. */
 .nav-item.active::before {
   content: "";
   position: absolute;
@@ -500,8 +599,9 @@ code, .mono {
   bottom: 8px;
   width: 3px;
   border-radius: 0 3px 3px 0;
-  background: var(--brand);
-  box-shadow: 0 0 12px rgba(245, 134, 51, 0.75);
+  background: linear-gradient(180deg, #ffb057, var(--brand) 50%, #ec5f2a);
+  box-shadow: 0 0 14px rgba(245, 134, 51, 0.8);
+  animation: marker-in 0.4s var(--ease-spring) both;
 }
 .nav-item.active svg { color: var(--brand); opacity: 1; }
 .nav-label { overflow: hidden; text-overflow: ellipsis; }
@@ -511,14 +611,14 @@ code, .mono {
   font-weight: 700;
   padding: 1px 8px;
   border-radius: var(--r-pill);
-  background: rgba(255, 255, 255, 0.12);
-  color: rgba(255, 255, 255, 0.85);
+  background: var(--rail-hover);
+  color: var(--rail-text);
 }
 
 .sidebar-foot {
   position: relative;
   flex: none;
-  border-top: 1px solid rgba(255, 255, 255, 0.09);
+  border-top: 1px solid var(--rail-line);
   padding: 12px;
 }
 .user-chip {
@@ -527,8 +627,8 @@ code, .mono {
   gap: 10px;
   padding: 8px;
   border-radius: var(--r);
-  background: rgba(255, 255, 255, 0.06);
-  box-shadow: inset 0 1px 0 rgba(255, 226, 195, 0.10);
+  background: var(--rail-hover);
+  border: 1px solid var(--rail-line);
   min-width: 0;
 }
 .avatar {
@@ -538,25 +638,23 @@ code, .mono {
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  background: linear-gradient(135deg, var(--brand), var(--brand-700));
+  background: var(--grad-brand);
   color: #fff;
   font-weight: 700;
   font-size: 13px;
-  /* A sphere rather than a disc: a specular highlight up top, a shaded
-     underside, and the brand glow it would actually throw onto the rail. */
-  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.55), inset 0 -3px 6px rgba(120, 45, 0, 0.45),
-    0 3px 10px rgba(245, 134, 51, 0.35);
+  text-shadow: 0 1px 1px rgba(120, 45, 0, 0.35);
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.45), 0 4px 12px -2px rgba(245, 134, 51, 0.55);
 }
 .user-meta { min-width: 0; line-height: 1.25; }
 .user-meta .user-name {
   font-weight: 650;
-  color: #fff;
+  color: var(--rail-strong);
   font-size: 13px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.user-meta .user-role { font-size: 11px; color: rgba(255, 255, 255, 0.55); }
+.user-meta .user-role { font-size: 11px; color: var(--rail-muted); }
 
 .icon-btn-dark {
   margin-left: auto;
@@ -569,23 +667,29 @@ code, .mono {
   border-radius: var(--r-sm);
   border: 1px solid transparent;
   background: transparent;
-  color: rgba(255, 255, 255, 0.7);
+  color: var(--rail-text);
   cursor: pointer;
   box-shadow: none;
 }
-.icon-btn-dark:hover:not(:disabled) { background: var(--brand-200); color: #fff; }
+.icon-btn-dark:hover:not(:disabled) { background: var(--danger-soft); border-color: var(--danger-line); color: var(--danger); }
 
 /* Collapsed rail: icons only, labels removed from flow. Desktop only - below
    the drawer breakpoint the sidebar is an overlay and always shows its labels,
    so the collapse rules are scoped rather than undone. */
 @media (min-width: 941px) {
-  .app-shell.collapsed .sidebar-head { padding: 0; justify-content: center; }
+  /* Padding-right reserves the corner .rail-toggle sits over, so the logo is
+     centred in what is left of the row rather than under the button. */
+  .app-shell.collapsed .sidebar-head { padding: 0 38px 0 0; justify-content: center; }
   .app-shell.collapsed .brand-text,
   .app-shell.collapsed .nav-label,
   .app-shell.collapsed .nav-count,
-  .app-shell.collapsed .nav-section,
+  .app-shell.collapsed .nav-group,
   .app-shell.collapsed .user-meta,
   .app-shell.collapsed .sidebar-foot .icon-btn-dark { display: none; }
+  /* With the toggle gone there is nothing left to reopen the panel with, so
+     the icons-only rail always shows the links (AppShell.jsx forces the same
+     state on the React side, which is what keeps them out of `inert`). */
+  .app-shell.collapsed .nav-group__items { grid-template-rows: 1fr; opacity: 1; }
   .app-shell.collapsed .nav-item { justify-content: center; padding: 11px 0; }
   .app-shell.collapsed .user-chip { justify-content: center; padding: 8px 0; }
 }
@@ -601,37 +705,56 @@ code, .mono {
   gap: 14px;
   height: var(--topbar-h);
   padding: 0 24px;
-  /* Glass, not a solid bar: the page scrolls under it and the drape stays
-     visible through it, which is what keeps the room continuous behind the
-     chrome. The blur is what makes the text passing under it unreadable
-     enough to ignore. */
-  background-color: rgba(28, 21, 15, 0.72);
+  /* Glass: the page scrolls under it and the aurora stays visible through it. */
+  background-color: var(--topbar-bg);
   -webkit-backdrop-filter: var(--glass);
   backdrop-filter: var(--glass);
   border-bottom: 1px solid var(--border);
-  box-shadow: 0 1px 0 rgba(255, 226, 195, 0.06), 0 12px 30px rgba(6, 3, 1, 0.32);
 }
-[data-theme="light"] .topbar {
-  background-color: rgba(253, 248, 238, 0.78);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.7), 0 10px 26px rgba(58, 40, 22, 0.08);
+/* A gradient hairline along the foot of the bar, with a highlight that
+   travels along it slowly. */
+.topbar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  background: var(--grad-hairline);
+  background-size: 200% 100%;
+  opacity: 0.8;
+  animation: hairline 8s linear infinite;
+  pointer-events: none;
 }
 .topbar-title { min-width: 0; line-height: 1.25; }
 .topbar-title h1 {
   margin: 0;
-  font-size: 16px;
+  font-size: 16.5px;
   font-weight: 700;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  background: var(--grad-title);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: title-in 0.5s var(--ease-out) both;
 }
-.topbar-title .crumb { font-size: 12px; color: var(--muted); }
+.topbar-title .crumb { font-size: 12px; color: var(--muted); animation: title-in 0.5s 0.06s var(--ease-out) both; }
 .topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
 .nav-toggle { flex: none; }
 
+/* The theme switch. The glyph is swapped rather than restyled, so it
+   re-mounts and plays its entrance each time. */
+.theme-toggle svg { animation: toggle-spin 0.6s var(--ease-spring) both; }
+.theme-toggle:hover:not(:disabled) { color: var(--brand); }
+
 /* min-width:0 so a wide child (the table, the tab strip) can never push the
    page wider than the shell column it sits in. */
-.page { padding: 24px; max-width: 1720px; width: 100%; min-width: 0; margin: 0 auto; flex: 1; }
+/* --page-pad is the padding as a value a page can read back -- the upload page
+   subtracts it to fit itself to the window (see .upload-page). */
+.page { --page-pad: 24px; padding: var(--page-pad); max-width: 1720px; width: 100%; min-width: 0; margin: 0 auto; flex: 1; }
 
 /* Mobile: sidebar becomes an overlay drawer. */
 @media (max-width: 940px) {
@@ -641,7 +764,7 @@ code, .mono {
     inset: 0 auto 0 0;
     width: var(--sidebar-w);
     transform: translateX(-100%);
-    transition: transform 0.22s ease;
+    transition: transform 0.36s var(--ease-out);
     box-shadow: var(--shadow-3);
   }
   .app-shell.drawer-open .sidebar { transform: none; }
@@ -649,15 +772,16 @@ code, .mono {
     position: fixed;
     inset: 0;
     background: var(--scrim);
-    -webkit-backdrop-filter: blur(3px);
-    backdrop-filter: blur(3px);
+    -webkit-backdrop-filter: blur(4px);
+    backdrop-filter: blur(4px);
     z-index: 35;
     border: 0;
     padding: 0;
     cursor: pointer;
     box-shadow: none;
+    animation: fade-in 0.25s ease both;
   }
-  .page { padding: 16px; }
+  .page { --page-pad: 16px; }
   .topbar { padding: 0 14px; }
   .new-run .btn-label { display: none; }
 }
@@ -676,35 +800,52 @@ button, .btn {
   color: var(--text);
   cursor: pointer;
   box-shadow: var(--lip);
-  transition: background 0.22s ease, border-color 0.22s ease, color 0.22s ease,
-    box-shadow 0.22s ease, transform 0.22s ease;
+  transition: background 0.22s ease, background-position 0.5s var(--ease-out), border-color 0.22s ease,
+    color 0.22s ease, box-shadow 0.22s ease, transform 0.22s var(--ease-out);
 }
 button:disabled, .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 button:hover:not(:disabled), .btn:hover:not(:disabled) { border-color: var(--border-strong); background: var(--surface-3); }
 
+/* The primary action: the one gradient button on a screen. The gradient is
+   oversized so hover can slide it, and a light sweep crosses the face as the
+   pointer arrives. */
 button.primary, .btn--primary {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  /* Not a flat fill: a lit top, a shaded bottom, and the glow the colour would
-     actually cast - the primary action is the one lamp on a dark stage. */
-  background: linear-gradient(180deg, var(--brand-600) 0%, var(--brand) 55%, #e0741f 100%);
-  border-color: rgba(255, 178, 120, 0.55);
+  background: var(--grad-brand);
+  background-size: 180% 180%;
+  background-position: 0% 50%;
+  border-color: transparent;
   color: #fff;
-  box-shadow: inset 0 1px 0 rgba(255, 224, 198, 0.60), inset 0 -2px 4px rgba(122, 48, 0, 0.35),
-    0 4px 14px rgba(245, 134, 51, 0.30);
+  text-shadow: 0 1px 1px rgba(120, 45, 0, 0.25);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), var(--glow-brand);
+}
+button.primary::after, .btn--primary::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(115deg, transparent 30%, rgba(255, 255, 255, 0.42) 50%, transparent 70%);
+  transform: translateX(-120%);
+  transition: transform 0.8s var(--ease-out);
+  pointer-events: none;
 }
 button.primary:hover:not(:disabled), .btn--primary:hover:not(:disabled) {
-  background: linear-gradient(180deg, #ffa25c 0%, var(--brand-600) 55%, #ef8028 100%);
-  border-color: rgba(255, 198, 150, 0.70);
+  background: var(--grad-brand);
+  background-size: 180% 180%;
+  background-position: 100% 50%;
+  border-color: transparent;
   transform: translateY(-1px);
-  box-shadow: inset 0 1px 0 rgba(255, 232, 212, 0.70), inset 0 -2px 4px rgba(122, 48, 0, 0.30),
-    0 8px 22px rgba(245, 134, 51, 0.42);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 14px 34px -8px rgba(245, 134, 51, 0.70);
 }
-/* Pressed means pressed IN: the highlight goes, the inset shadow arrives. */
+button.primary:hover:not(:disabled)::after, .btn--primary:hover:not(:disabled)::after { transform: translateX(120%); }
 button.primary:active:not(:disabled) {
-  transform: translateY(1px);
-  box-shadow: inset 0 2px 5px rgba(110, 42, 0, 0.50), 0 2px 6px rgba(245, 134, 51, 0.24);
+  transform: translateY(1px) scale(0.98);
+  box-shadow: inset 0 2px 6px rgba(110, 42, 0, 0.40), 0 4px 10px -4px rgba(245, 134, 51, 0.5);
 }
 
 button.ghost, .btn--ghost {
@@ -713,12 +854,13 @@ button.ghost, .btn--ghost {
   color: var(--text-2);
   box-shadow: none;
 }
-button.ghost:hover:not(:disabled), .btn--ghost:hover:not(:disabled) {
+button.ghost {
   background: var(--surface-3);
   color: var(--text);
-  border-color: transparent;
+  border-color: var(--border);
   box-shadow: var(--lip);
 }
+button.ghost:hover:not(:disabled) { border-color: var(--brand-200); color: var(--brand-700); }
 
 button.danger:hover:not(:disabled) {
   background: var(--danger-soft);
@@ -733,23 +875,21 @@ button.danger--solid {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  background: linear-gradient(180deg, var(--danger-solid-top) 0%, var(--danger-solid) 55%,
+  background: linear-gradient(135deg, var(--danger-solid-top) 0%, var(--danger-solid) 55%,
     var(--danger-solid-bottom) 100%);
-  border-color: var(--danger-line);
+  border-color: transparent;
   color: #fff;
-  box-shadow: inset 0 1px 0 rgba(255, 219, 215, 0.50), inset 0 -2px 4px rgba(104, 22, 16, 0.35),
-    0 4px 14px rgba(200, 67, 61, 0.26);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.30), 0 10px 26px -8px rgba(229, 72, 77, 0.55);
 }
 button.danger--solid:hover:not(:disabled) {
-  background: linear-gradient(180deg, #ff8a83 0%, var(--danger-solid-top) 55%, var(--danger-solid) 100%);
-  border-color: var(--danger-line);
+  background: linear-gradient(135deg, #ff8a86 0%, var(--danger-solid-top) 55%, var(--danger-solid) 100%);
+  border-color: transparent;
   transform: translateY(-1px);
-  box-shadow: inset 0 1px 0 rgba(255, 230, 227, 0.60), inset 0 -2px 4px rgba(104, 22, 16, 0.30),
-    0 8px 22px rgba(200, 67, 61, 0.38);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.40), 0 14px 32px -8px rgba(229, 72, 77, 0.65);
 }
 button.danger--solid:active:not(:disabled) {
-  transform: translateY(1px);
-  box-shadow: inset 0 2px 5px rgba(94, 18, 12, 0.50), 0 2px 6px rgba(200, 67, 61, 0.22);
+  transform: translateY(1px) scale(0.98);
+  box-shadow: inset 0 2px 6px rgba(94, 18, 12, 0.45);
 }
 
 .icon-btn { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; flex: none; }
@@ -767,27 +907,149 @@ button.danger--solid:active:not(:disabled) {
   background: var(--surface-2);
   color: var(--text);
   font: inherit;
-  /* An input is cut INTO the slab, so its lighting is the inverse of a
-     button's: shadow along the top edge, light along the bottom. */
-  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.28), inset 0 -1px 0 rgba(255, 226, 195, 0.07);
-  transition: border-color 0.18s, box-shadow 0.18s;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
+  transition: border-color 0.2s ease, box-shadow 0.25s ease, background-color 0.2s ease;
 }
 [data-theme="light"] .field__input, [data-theme="light"] select.field__input {
-  box-shadow: inset 0 2px 4px rgba(120, 96, 62, 0.09), inset 0 -1px 0 rgba(255, 255, 255, 0.80);
+  background: #fff;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
 }
+.field__input:hover:not(:disabled):not(:focus) { border-color: var(--border-strong); }
 .field__input::placeholder { color: var(--placeholder); }
 .field__input:focus { outline: none; border-color: var(--brand); box-shadow: var(--ring); }
 .field__hint { display: block; margin-top: 6px; color: var(--muted); font-size: 12px; }
 
-.alert { padding: 11px 15px; border-radius: var(--r-sm); margin-bottom: 16px; font-size: 13px; }
+/* A password field and its reveal toggle. The button sits inside the input'''s
+   box, so the field keeps the height and width of every other one on the form;
+   the input is padded on the right by the button'''s width so a long password
+   scrolls out from under it rather than behind it. Browsers that ship their own
+   reveal glyph (Edge, IE) have it suppressed -- two eyes on one field, only one
+   of which React knows about, is worse than none. */
+.field__reveal { position: relative; display: block; }
+.field__reveal .field__input { padding-right: 42px; }
+.field__reveal .field__input::-ms-reveal,
+.field__reveal .field__input::-ms-clear { display: none; }
+.field__reveal-btn {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 0.16s ease, background-color 0.16s ease;
+}
+.field__reveal-btn:hover { color: var(--text); background: var(--surface-3); }
+.field__reveal-btn[aria-pressed="true"] { color: var(--brand); }
+.field__reveal-btn:focus-visible { outline: none; color: var(--brand); box-shadow: var(--ring); }
+
+/* A date field in an ordinary form gets the same branded calendar glyph as
+   the table's inline date cells (.cell-date__input), so the control reads as
+   one thing wherever it turns up. */
+input[type="date"].field__input { color-scheme: dark; }
+[data-theme="light"] input[type="date"].field__input { color-scheme: light; }
+input[type="date"].field__input::-webkit-calendar-picker-indicator {
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  opacity: 0.85;
+  cursor: pointer;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23f58633' stroke-width='2' stroke-linecap='round'%3E%3Crect x='3' y='5' width='18' height='16' rx='2'/%3E%3Cpath d='M3 10h18M8 3v4M16 3v4'/%3E%3C/svg%3E") no-repeat center / 15px 15px;
+  transition: opacity 0.14s ease;
+}
+input[type="date"].field__input::-webkit-calendar-picker-indicator:hover { opacity: 1; }
+
+.alert {
+  padding: 11px 15px;
+  border-radius: var(--r-sm);
+  margin-bottom: 16px;
+  font-size: 13px;
+  animation: alert-in 0.4s var(--ease-out) both;
+}
 .alert--error {
   background: var(--danger-soft);
   color: var(--danger);
   border: 1px solid var(--danger-line);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
-.loading, .empty { padding: 44px; text-align: center; color: var(--muted); }
+.empty { padding: 44px; text-align: center; color: var(--muted); }
+
+/* Loading: a small pill in the middle of the window's height, whatever the
+   screen holds above it -- see Loading.jsx, which draws it in document.body so
+   that `fixed` means the window. Centred by auto margins inside the inset box
+   rather than by a transform, so the box can be narrowed (below) and the pill
+   stays in the middle of what is left.
+
+   One line high, and on a ground of its own, because the middle of the window
+   is not always empty: a results screen has its cards and filters up while the
+   rows are fetched, and the pill lands on them. So it hides as little of them
+   as it can, and can still be read over them. It takes no clicks: what it
+   covers is still the page's. Above the page and its top bar (.app-main, 1);
+   below the drawer's scrim (35), the rail (40) and a dialog (60).
+
+   The same pill stands over a table while its rows are asked for again
+   (.table-loader__pill, see .table-frame), so the two read as one thing. */
+.loading,
+.table-loader__pill {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 20px 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background-color: var(--surface);
+  -webkit-backdrop-filter: var(--glass);
+  backdrop-filter: var(--glass);
+  box-shadow: var(--lip), var(--shadow-2);
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.loading {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  width: fit-content;
+  height: fit-content;
+  margin: auto;
+  /* Held back a beat, so an answer that arrives at once does not flash it. */
+  animation: fade-in 0.3s ease 0.12s backwards;
+  /* In step with the rail's own collapse -- see .app-shell. */
+  transition: left 0.32s var(--ease-out);
+}
+/* Inside the shell, the middle of the page's column rather than of the window:
+   the docked rail takes its width off the left. Below the drawer breakpoint the
+   rail is an overlay and takes none -- written as that breakpoint's exact
+   complement, so a window 940.5px wide (display scaling gives fractional
+   widths) is not left with a docked rail and an uncorrected spinner. A browser
+   without :has() centres on the window, which is where the sign-in screens
+   have it anyway. */
+@media (width > 940px) {
+  body:has(.app-shell) > .loading { left: var(--sidebar-w); }
+  body:has(.app-shell.collapsed) > .loading { left: var(--sidebar-w-collapsed); }
+}
+/* A spinner beside the word: a gradient ring turning, so a slow request reads
+   as work in progress rather than a page that has stopped. */
+.loading::before,
+.table-loader__pill::before {
+  content: "";
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, transparent 0 15%, var(--brand) 70%, var(--accent) 100%);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
+  animation: spin 0.8s linear infinite;
+}
 /* The same message as .empty, but as a row inside the table so the header and
    the table's own frame stay on the page. */
 .table__empty { padding: 44px; text-align: center; color: var(--muted); }
@@ -795,23 +1057,33 @@ button.danger--solid:active:not(:disabled) {
   background-color: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
-  box-shadow: var(--lip), 0 var(--edge-h) 0 -1px var(--edge), var(--shadow-2);
+  box-shadow: var(--lip), var(--shadow-2);
 }
 .empty--page h2 { margin: 0 0 6px; color: var(--text); font-size: 18px; }
 
-/* --- the slab -----------------------------------------------------------
-   A card is a poured panel standing on the drape. The `0 Npx 0 -1px` shadow is
-   not a glow - it is a hard, unblurred lip that reads as the thickness of the
-   slab, and it is the reason a card separates from a dark textured ground that
-   a blurred shadow alone would dissolve into. */
+/* --- the card ----------------------------------------------------------- */
 .card {
   position: relative;
   background-color: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   padding: 22px;
-  box-shadow: var(--lip), 0 var(--edge-h) 0 -1px var(--edge), var(--shadow-2);
+  box-shadow: var(--lip), var(--shadow-2);
+  transition: border-color 0.3s ease, box-shadow 0.3s ease;
 }
+/* A brand-tinted highlight along the top edge. */
+.card::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 24px;
+  right: 24px;
+  height: 1px;
+  background: var(--grad-hairline);
+  opacity: 0.7;
+  pointer-events: none;
+}
+.card:hover { border-color: var(--border-strong); }
 
 /* ==========================================================================
    Three-dimensional pieces
@@ -827,28 +1099,28 @@ button.danger--solid:active:not(:disabled) {
    ========================================================================== */
 
 .stage {
-  /* The object is the same dark, lit-from-one-side thing in both skins, so
-     the stage keeps the dark blend even when the room around it is plaster. */
-  --tex-blend: overlay;
   position: relative;
   height: 460px;
   perspective: 1400px;
   perspective-origin: 52% 42%;
 }
 
-/* The lamp in the scene. Everything else is lit as though this is where the
-   light comes from, which is what stops the 3D reading as clip-art. */
+/* The lamp in the scene: an orange core with an indigo halo, breathing slowly.
+   Everything else is lit as though this is where the light comes from. */
 .stage__glow {
   position: absolute;
   left: 50%;
-  top: 90px;
-  width: 460px;
-  height: 460px;
-  margin-left: -230px;
+  top: 70px;
+  width: 500px;
+  height: 500px;
+  margin-left: -250px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(245, 134, 51, 0.34) 0%, rgba(245, 134, 51, 0.10) 38%, transparent 68%);
-  filter: blur(14px);
+  background:
+    radial-gradient(circle at 50% 42%, rgba(245, 134, 51, 0.38) 0%, rgba(245, 134, 51, 0.10) 34%, transparent 62%),
+    radial-gradient(circle at 50% 60%, rgba(139, 123, 255, 0.22) 0%, transparent 66%);
+  filter: blur(16px);
   pointer-events: none;
+  animation: breathe 7s ease-in-out infinite;
 }
 
 .box3d { position: absolute; transform-style: preserve-3d; }
@@ -862,28 +1134,29 @@ button.danger--solid:active:not(:disabled) {
   height: 132px;
   margin-left: -214px;
   z-index: 9;
-  /* transform: rotateX(15deg) rotateY(-26deg); */
   transform: rotateX(9deg) rotateY(22deg);
 }
+/* Smoked glass rather than stone: a dark slate body with a lit edge. */
 .ped__face {
-  background-color: #1c140e;
-  border: 1px solid rgba(255, 226, 195, 0.07);
+  background-color: #111723;
+  border: 1px solid rgba(148, 163, 194, 0.14);
 }
 
-.ped__face--front{
-    font-size: 38px;
-    line-height: 44px;
-    font-weight: 600;
-    color: #fc8f41;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    text-align: center;
-    letter-spacing: 3px;
+.ped__face--front {
+  font-size: 38px;
+  line-height: 44px;
+  font-weight: 600;
+  color: #ff9a52;
+  text-shadow: 0 0 18px rgba(245, 134, 51, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  letter-spacing: 3px;
 }
 /* Front and back: the shaded vertical planes. */
 .ped__face--front, .ped__face--back {
-  --face: linear-gradient(180deg, rgba(96, 76, 56, 0.30) 0%, rgba(10, 7, 4, 0.55) 100%);
+  --face: linear-gradient(180deg, rgba(110, 126, 160, 0.26) 0%, rgba(4, 6, 12, 0.60) 100%);
   width: 300px;
   height: 132px;
 }
@@ -891,17 +1164,17 @@ button.danger--solid:active:not(:disabled) {
 .ped__face--back { transform: translateZ(-95px) rotateY(180deg); }
 /* The sides are turned further from the light, so darker still. */
 .ped__face--left, .ped__face--right {
-  --face: linear-gradient(180deg, rgba(70, 55, 40, 0.26) 0%, rgba(6, 4, 2, 0.66) 100%);
+  --face: linear-gradient(180deg, rgba(90, 104, 136, 0.22) 0%, rgba(2, 4, 8, 0.70) 100%);
   width: 190px;
   height: 132px;
   left: 55px;
 }
 .ped__face--right { transform: rotateY(90deg) translateZ(150px); }
 .ped__face--left { transform: rotateY(-90deg) translateZ(150px); display: flex; align-items: center; justify-content: center; }
-/* The top catches the light square-on: the only lit plane in the block. */
+/* The top catches the light square-on, and the orange lamp above it. */
 .ped__face--top {
-  --face: linear-gradient(158deg, rgba(214, 182, 146, 0.66) 0%, rgba(132, 106, 78, 0.40) 42%, rgba(52, 39, 27, 0.42) 100%);
-  background-color: #3a2c1f;
+  --face: linear-gradient(158deg, rgba(255, 176, 110, 0.40) 0%, rgba(120, 132, 170, 0.30) 42%, rgba(18, 24, 36, 0.50) 100%);
+  background-color: #1d2536;
   width: 300px;
   height: 190px;
   top: -29px;
@@ -914,6 +1187,30 @@ button.danger--solid:active:not(:disabled) {
   top: -29px;
   transform: rotateX(-90deg) translateZ(66px);
 }
+
+/* In daylight the plinth is frosted white glass: same planes, same light
+   direction, pale body. */
+[data-theme="light"] .ped__face {
+  background-color: #eef2f8;
+  border-color: rgba(15, 23, 42, 0.08);
+}
+[data-theme="light"] .ped__face--front { color: #e8731c; text-shadow: 0 6px 18px rgba(245, 134, 51, 0.30); }
+[data-theme="light"] .ped__face--front,
+[data-theme="light"] .ped__face--back {
+  --face: linear-gradient(180deg, rgba(255, 255, 255, 0.95) 0%, rgba(203, 212, 228, 0.70) 100%);
+}
+[data-theme="light"] .ped__face--left,
+[data-theme="light"] .ped__face--right {
+  --face: linear-gradient(180deg, rgba(240, 244, 250, 0.90) 0%, rgba(176, 188, 208, 0.80) 100%);
+}
+[data-theme="light"] .ped__face--top {
+  --face: linear-gradient(158deg, rgba(255, 255, 255, 1) 0%, rgba(255, 236, 218, 0.80) 45%, rgba(214, 222, 236, 0.80) 100%);
+  background-color: #ffffff;
+}
+[data-theme="light"] .ped__face--bottom {
+  --face: linear-gradient(180deg, rgba(148, 163, 184, 0.55), rgba(100, 116, 139, 0.65));
+}
+
 /* The cube's contact shadow, painted onto the plinth's top face so it lies in
    the same plane and takes the same perspective the face does. */
 .ped__shadow {
@@ -927,6 +1224,9 @@ button.danger--solid:active:not(:disabled) {
   background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.62) 0%, rgba(0, 0, 0, 0.28) 46%, transparent 72%);
   filter: blur(8px);
   animation: contact 7s ease-in-out infinite;
+}
+[data-theme="light"] .ped__shadow {
+  background: radial-gradient(ellipse at center, rgba(15, 23, 42, 0.28) 0%, rgba(15, 23, 42, 0.10) 46%, transparent 72%);
 }
 
 /* --- the cube: 100 on a side, so every face is pushed out by 50. */
@@ -955,13 +1255,13 @@ button.danger--solid:active:not(:disabled) {
   width: 100px;
   height: 100px;
   border: 1px solid rgba(255, 186, 130, 0.55);
-  border-radius: 8px;
-  /* Glass with a hot inner rim. The faces are translucent enough to see the
-     far side of the cube through, which is what sells it as one solid object
-     rather than six squares that happen to be arranged in a box. */
-  background: linear-gradient(150deg, rgba(255, 173, 112, 0.26) 0%, rgba(245, 134, 51, 0.10) 45%, rgba(120, 52, 8, 0.20) 100%);
-  box-shadow: inset 0 0 20px rgba(245, 134, 51, 0.42), inset 0 1px 0 rgba(255, 226, 198, 0.50),
-    0 0 18px rgba(245, 134, 51, 0.16);
+  border-radius: 10px;
+  /* Glass with a hot inner rim, and a violet cast on the shaded side. The
+     faces are translucent enough to see the far side of the cube through,
+     which is what sells it as one solid object. */
+  background: linear-gradient(150deg, rgba(255, 173, 112, 0.28) 0%, rgba(245, 134, 51, 0.10) 45%, rgba(124, 108, 255, 0.18) 100%);
+  box-shadow: inset 0 0 22px rgba(245, 134, 51, 0.42), inset 0 1px 0 rgba(255, 226, 198, 0.50),
+    0 0 20px rgba(245, 134, 51, 0.18);
 }
 .cube__face--front { transform: translateZ(50px); }
 .cube__face--back { transform: rotateY(180deg) translateZ(50px); }
@@ -972,13 +1272,8 @@ button.danger--solid:active:not(:disabled) {
 /* What is suspended inside the box: the hospital mark, backlit by a filament.
 
    The pair sits at z=0 as a SIBLING of .cube (see Login.jsx), so it is never
-   rotated - the glass turns around it. That is deliberate: an emblem parented
-   to the cube would turn edge-on twice per revolution and vanish, and the point
-   of putting a logo in here is that it can be read.
-
-   Both halves are needed. The mark alone on a translucent face has nothing
-   behind it and reads as a sticker; the filament alone was the old abstract
-   glow. Backlit, the mark is the thing the lantern is lit FOR. */
+   rotated - the glass turns around it. An emblem parented to the cube would
+   turn edge-on twice per revolution and vanish. */
 .cube__mark {
   position: absolute;
   left: 50%;
@@ -990,10 +1285,8 @@ button.danger--solid:active:not(:disabled) {
   place-items: center;
   pointer-events: none;
 }
-/* The filament, as a RING rather than a disc. A centre-hot glow puts its
-   brightest point exactly where the emblem is and washes the petals out; pushed
-   out to the rim it lights the glass around the mark and leaves dark behind it,
-   which is the contrast the orange petals need. */
+/* The filament, as a RING rather than a disc, so the brightest point is
+   around the emblem rather than on it and the petals keep their contrast. */
 .cube__core {
   position: absolute;
   left: 50%;
@@ -1006,10 +1299,6 @@ button.danger--solid:active:not(:disabled) {
   filter: blur(10px);
   animation: pulse 4.5s ease-in-out infinite;
 }
-/* The mark itself, lit from within the lantern rather than printed on it: the
-   brightness/saturate lift is the light falling ON it, and the two drop-shadows
-   are the light coming OFF it - a tight warm one for the halo tight to the
-   petals, a wide one for the spill onto the glass. */
 .cube__emblem {
   position: relative;
   filter: saturate(1.16) contrast(1.06)
@@ -1050,31 +1339,74 @@ button.danger--solid:active:not(:disabled) {
   gap: 48px;
   align-items: center;
 }
+.login__aside { animation: rise-left 0.8s var(--ease-out) both; }
 .login__pitch { margin-top: -14px; }
 .login__pitch h2 {
   margin: 0 0 10px;
-  font-size: 30px;
-  line-height: 1.18;
+  font-size: 32px;
+  line-height: 1.16;
   font-weight: 700;
   letter-spacing: -0.03em;
 }
 .login__pitch p { margin: 0; color: var(--text-2); max-width: 42ch; font-size: 14px; }
-.login__pitch .accent { color: var(--brand-700); }
-[data-theme="light"] .login__pitch .accent { color: var(--brand-600); }
+/* The accent phrase: the brand gradient running slowly through the words. */
+.login__pitch .accent {
+  background: var(--grad-accent);
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: gradient-pan 5s ease-in-out infinite alternate;
+}
 
 .login__panel {
+  position: relative;
+  isolation: isolate;
   width: 100%;
   max-width: 420px;
   justify-self: center;
   padding: 36px 32px;
   background-color: var(--surface);
+  -webkit-backdrop-filter: var(--glass);
+  backdrop-filter: var(--glass);
   border: 1px solid var(--border);
-  border-radius: var(--r-lg);
-  box-shadow: var(--lip), 0 9px 0 -1px var(--edge), var(--shadow-3);
+  border-radius: calc(var(--r-lg) + 4px);
+  box-shadow: var(--lip), var(--shadow-3);
+  animation: rise 0.7s 0.1s var(--ease-out) both;
+}
+/* A light that circles the panel's border. A conic gradient turned by an
+   animated angle, masked down to a 1px ring so only the edge is lit. */
+.login__panel::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  padding: 1px;
+  border-radius: inherit;
+  background: conic-gradient(from var(--spin), transparent 0deg 200deg, rgba(245, 134, 51, 0.95) 270deg,
+    rgba(139, 123, 255, 0.85) 320deg, transparent 360deg);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  animation: orbit 6s linear infinite;
+  pointer-events: none;
 }
 .login__brand { display: grid; place-items: center; margin-bottom: 8px; }
-.login__brand img { border-radius: 12px; box-shadow: 0 2px 0 rgba(255, 226, 195, 0.16), 0 10px 24px rgba(0, 0, 0, 0.50); }
-.login__title { margin: 14px 0 0; font-size: 20px; font-weight: 700; text-align: center; letter-spacing: -0.02em; }
+.login__brand img {
+  filter: drop-shadow(0 8px 22px rgba(245, 134, 51, 0.45));
+  animation: float 6s ease-in-out infinite;
+}
+.login__title {
+  margin: 14px 0 0;
+  font-size: 21px;
+  font-weight: 700;
+  text-align: center;
+  letter-spacing: -0.02em;
+  background: var(--grad-title);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
 .login__subtitle { margin: 4px 0 26px; text-align: center; color: var(--muted); font-size: 13px; }
 
 /* The stage is decoration. Below the breakpoint the form takes the whole
@@ -1146,6 +1478,220 @@ select.picker__input {
    control is where locations will appear, and its tooltip says where they come
    from -- a control that is simply absent asks a question nobody can answer. */
 select.picker__input:disabled { opacity: 0.55; cursor: not-allowed; }
+
+/* The Location picker (components/LocationFilter.jsx): a button drawn as the
+   select beside it is -- the field's box, the picker's size, an arrow where
+   the select has its own -- over a list of the branches to tick, one or
+   several. A set width rather than the select's fit-to-its-options, so the
+   head row does not shift as "All locations" becomes "SECUNDERABAD" or
+   "3 locations"; a longer Unit name ends in an ellipsis, and the button's
+   tooltip names every branch ticked.
+
+   The list is Export Excel's popover (below) in miniature: the same glass
+   panel, right-aligned to the control so it opens back across the page -- on
+   the CS Department screen the picker is the last thing in the head row -- and
+   never narrower than the control. */
+.loc-menu { position: relative; display: flex; }
+button.loc-menu__toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 220px;
+  padding: 8px 10px 8px 12px;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+/* The field's own ground on hover, not a button's: it is a field. */
+button.loc-menu__toggle:hover:not(:disabled) { background: var(--surface-2); }
+[data-theme="light"] button.loc-menu__toggle:hover:not(:disabled) { background: #fff; }
+.loc-menu__value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.loc-menu__toggle svg { flex: none; color: var(--muted); transition: transform 0.2s var(--ease-out); }
+.loc-menu__toggle.is-open svg { transform: rotate(180deg); }
+.loc-menu__panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  width: 260px;
+  min-width: 100%;
+  max-width: calc(100vw - 32px);
+  text-align: left;
+  background-color: var(--surface-3);
+  -webkit-backdrop-filter: var(--glass);
+  backdrop-filter: var(--glass);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r);
+  box-shadow: var(--lip), var(--shadow-3);
+  animation: export-menu-in 0.18s var(--ease-out);
+}
+.loc-menu__list { max-height: min(60vh, 360px); overflow-y: auto; list-style: none; margin: 0; padding: 6px; }
+/* All locations, set off from the branches: it clears their ticks rather than
+   being one of them. */
+.loc-menu__all { margin-bottom: 4px; padding-bottom: 4px; border-bottom: 1px solid var(--border); }
+.loc-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  user-select: none;
+}
+.loc-menu__item:hover { background: var(--surface-2); }
+.loc-menu__item.is-on { background: var(--brand-50); }
+.loc-menu__item input[type="checkbox"] { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--brand); cursor: pointer; }
+.loc-menu__note { padding: 8px 10px; font-size: 12px; color: var(--text-2); }
+
+/* Export Excel's list of sheets (components/ExportMenu.jsx): the button, and
+   the popover under it that ticks which sheets go into the workbook.
+
+   Right-aligned to the button, which sits at the right-hand end of the head
+   row on every page, so the panel opens back across the page rather than off
+   its edge; narrower than the window on a phone for the same reason. Lifted
+   over everything below it -- the cards, and the table's sticky header and
+   pinned columns -- which come later in the page and would otherwise paint
+   on top. Glass, as the other floating surfaces are, but on the most opaque
+   surface: it covers rows that would make a see-through list hard to read.
+
+   The list scrolls between a fixed head and foot, so Select all and Download
+   stay in reach however many cards a view has -- Pending has one per desk the
+   register names. */
+.export-menu { position: relative; display: inline-flex; }
+.export-menu__toggle { display: inline-flex; align-items: center; gap: 6px; }
+.export-menu__toggle svg { transition: transform 0.2s var(--ease-out); }
+.export-menu__toggle.is-open svg { transform: rotate(180deg); }
+/* "Preparing…": drawn as a disabled button is, hover and all, while it stays
+   focusable -- see `unavailable` in ExportMenu.jsx. */
+button.export-menu__toggle.is-busy,
+button.export-menu__toggle.is-busy:hover {
+  opacity: 0.55;
+  cursor: progress;
+  background: var(--surface-3);
+  color: var(--text);
+  border-color: var(--border);
+}
+.export-menu__panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  width: min(340px, calc(100vw - 32px));
+  max-height: min(70vh, 480px);
+  text-align: left;
+  background-color: var(--surface-3);
+  -webkit-backdrop-filter: var(--glass);
+  backdrop-filter: var(--glass);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r);
+  box-shadow: var(--lip), var(--shadow-3);
+  animation: export-menu-in 0.18s var(--ease-out);
+}
+@keyframes export-menu-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+.export-menu__head,
+.export-menu__foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+}
+.export-menu__head { border-bottom: 1px solid var(--border); }
+.export-menu__foot { border-top: 1px solid var(--border); }
+/* The picker caption's own type, so the panel's heading reads as the label of
+   the list beneath it, as a picker's caption does of its select. */
+.export-menu__title {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  /* --text-2 rather than --muted, here and on the hints and count: the panel's
+     glass ground is darker than a card's, and --muted's small type falls short
+     of a readable contrast on it (and on a ticked row's tint, in the dark). */
+  color: var(--text-2);
+  user-select: none;
+}
+.export-menu__all { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.export-menu__list { flex: 1; min-height: 0; overflow-y: auto; list-style: none; margin: 0; padding: 6px; }
+.export-menu__item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.export-menu__item:hover { background: var(--surface-2); }
+.export-menu__item.is-on { background: var(--brand-50); }
+.export-menu input[type="checkbox"] { flex: none; width: 15px; height: 15px; margin: 2px 0 0; accent-color: var(--brand); cursor: pointer; }
+.export-menu__all input[type="checkbox"] { margin: 0; }
+.export-menu__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.export-menu__label { font-size: 13px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.export-menu__hint { font-size: 11.5px; color: var(--text-2); }
+.export-menu__count { font-size: 12px; color: var(--text-2); }
+.export-menu__go { display: inline-flex; align-items: center; gap: 6px; }
+/* The Accounts Department's GRNs / Cheques switch: two radio buttons in a box the
+   same height as the pickers beside it. */
+.view-radios {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background-color: var(--surface);
+}
+.view-radios__option {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.view-radios__option:hover { color: var(--brand); }
+.view-radios__option.is-active { background: var(--brand-50); color: var(--brand-700); font-weight: 600; }
+.view-radios__option input { margin: 0; accent-color: var(--brand); cursor: pointer; }
+.view-radios__option:focus-within { box-shadow: var(--ring); }
+
+/* --- Activity logs --------------------------------------------------------- */
+/* A From / To date pair in the toolbar: the caption sits beside its input
+   rather than above it, to keep the toolbar one row high. */
+.log-date { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
+/* The log's own table. Everywhere else a row is figures with one capped
+   Remarks cell, so .table is nowrap and .table__wrap stops at 260px. Here two
+   columns are prose: Target can be a pair of file names, Details is a
+   sentence. Left nowrap, a long Target took the whole width and Details --
+   which may break anywhere -- was squeezed to a letter a line. So both wrap,
+   each with a floor it cannot be squeezed under and a cap it cannot push past;
+   the four short columns keep their natural width and these two share what is
+   left. No margin-top: the summary is the first line of its cell here, not a
+   note under a pill, and sits on the row's line with the rest. */
+.log-table .table__wrap { min-width: 210px; max-width: 620px; margin-top: 0; }
+.log-table .log-target { min-width: 140px; max-width: 280px; }
+/* An entry's details, opened under its summary. */
+.log-details {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
 /* Under about a phone's width the head row wraps and the pickers get the line
    to themselves, where sharing it evenly reads better than two short boxes
    against the left margin. */
@@ -1153,6 +1699,7 @@ select.picker__input:disabled { opacity: 0.55; cursor: not-allowed; }
   .page__actions { width: 100%; }
   .picker { flex: 1 1 160px; }
   select.picker__input { min-width: 0; max-width: none; width: 100%; }
+  button.loc-menu__toggle { width: 100%; }
 }
 
 .upload__note { margin: 12px 0 0; color: var(--muted); font-size: 13px; }
@@ -1168,6 +1715,7 @@ select.picker__input:disabled { opacity: 0.55; cursor: not-allowed; }
    ========================================================================== */
 
 .upload { padding: 24px 26px 22px; }
+@media (max-width: 640px) { .upload { padding: 18px 16px 16px; } }
 /* The one thing that does not want the extra width. A name is a short string,
    and an input the width of the workspace only invites a long one. */
 .upload .field { max-width: 460px; }
@@ -1190,7 +1738,7 @@ select.picker__input:disabled { opacity: 0.55; cursor: not-allowed; }
   content: '';
   flex: 1;
   height: 1px;
-  background: linear-gradient(90deg, var(--border-strong), transparent);
+  background: linear-gradient(90deg, var(--brand-200), var(--border-strong) 25%, transparent);
 }
 
 /* --- the report slots ----------------------------------------------------
@@ -1204,11 +1752,12 @@ select.picker__input:disabled { opacity: 0.55; cursor: not-allowed; }
    over the whole box at zero opacity (see components/FileDrop.jsx), so
    everything drawn inside has to be made invisible to the pointer or it would
    shield the control that does the work. */
-.drops { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-/* Three across while each still has room for a filename; two, then one, as
-   that room runs out. They shrink together rather than one wrapping under the
-   pair, which would put the optional slot back in a half-empty row. */
-@media (max-width: 1180px) { .drops { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.drops { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+/* Four across while each still has room for a filename; two, then one, as that
+   room runs out. They shrink together rather than one wrapping under the rest,
+   which would leave the last slot alone in a half-empty row -- and two across
+   breaks four into an even pair of rows rather than three and a straggler. */
+@media (max-width: 1420px) { .drops { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 680px) { .drops { grid-template-columns: minmax(0, 1fr); } }
 
 /* A column so the target below the caption takes whatever height the row
@@ -1254,7 +1803,7 @@ select.picker__input:disabled { opacity: 0.55; cursor: not-allowed; }
      more contrast than --border-strong to read as an edge at all - at the
      token value the box looks like a panel with a smudge round it rather than
      like something cut open and waiting to be filled. */
-  --drop-edge: rgba(255, 226, 195, 0.26);
+  --drop-edge: rgba(148, 163, 194, 0.34);
   position: relative;
   display: grid;
   align-content: center;
@@ -1272,7 +1821,7 @@ select.picker__input:disabled { opacity: 0.55; cursor: not-allowed; }
   transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease,
     transform 0.2s ease;
 }
-[data-theme="light"] .drop { --drop-edge: rgba(120, 96, 62, 0.40); }
+[data-theme="light"] .drop { --drop-edge: rgba(100, 116, 139, 0.40); }
 
 /* Everything painted inside the box is decoration: the click has to reach the
    input stretched underneath it, not stop on the label it lands over. The
@@ -1293,9 +1842,10 @@ select.picker__input:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .drop:hover {
   border-color: var(--brand);
-  box-shadow: 0 0 0 1px var(--brand-100), 0 10px 26px rgba(6, 3, 1, 0.30);
+  background-color: var(--surface-3);
+  box-shadow: 0 0 0 4px var(--brand-50), var(--shadow-2);
+  transform: translateY(-2px);
 }
-[data-theme="light"] .drop:hover { box-shadow: 0 0 0 1px var(--brand-100), var(--shadow-2); }
 .drop:focus-within { border-color: var(--brand); box-shadow: var(--ring); }
 
 /* Dragging over it: the dashes close up into a solid edge and the box takes
@@ -1305,7 +1855,8 @@ select.picker__input:disabled { opacity: 0.55; cursor: not-allowed; }
   border-style: solid;
   border-color: var(--brand);
   background-color: var(--brand-100);
-  box-shadow: 0 0 0 3px var(--brand-100), 0 12px 30px rgba(6, 3, 1, 0.34);
+  box-shadow: 0 0 0 5px var(--brand-100), var(--glow-brand);
+  transform: scale(1.015);
 }
 
 .drop--filled {
@@ -1436,7 +1987,8 @@ select.picker__input:disabled { opacity: 0.55; cursor: not-allowed; }
   bottom: 0;
   width: 38%;
   border-radius: inherit;
-  background: linear-gradient(90deg, transparent, var(--brand-600), var(--brand), transparent);
+  background: linear-gradient(90deg, transparent, var(--brand-600), var(--brand) 55%, var(--accent), transparent);
+  box-shadow: 0 0 12px var(--brand-200);
   animation: progress-sweep 1.25s ease-in-out infinite;
 }
 @keyframes progress-sweep {
@@ -1446,6 +1998,172 @@ select.picker__input:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .alert--icon { display: flex; align-items: flex-start; gap: 10px; margin: 18px 0 0; }
 .alert--icon svg { flex: none; margin-top: 1px; }
+/* A message can quote a filename with no spaces in it ("is not an Excel
+   workbook"), which would otherwise run straight out past the alert's edge. */
+.alert--icon > span { min-width: 0; overflow-wrap: anywhere; }
+
+/* --- the upload page fits the window ----------------------------------------
+
+   Everything this page asks for is on one screen. Below 1420px the four slots
+   stack two by two, and at 210px a box the stack alone ran past a laptop's
+   window: the button landed under the fold on every screen from 1400x800 down
+   to 1280x720. So the page is held to the height the window has left under the
+   top bar, and inside it only the slots give -- the rule, the status line, the
+   error and the progress bar keep their size, and the button keeps its place.
+
+   Each slot is a size container (dropslot), and what is inside steps down as
+   its height does: the example filename goes first, then the glyph shrinks and
+   the hint keeps to two lines, then one, then the glyph goes. A box says as much
+   as it has room for rather than spilling out of its own border. At rest a slot
+   asks for the height it always had (contain-intrinsic-block-size), so a window
+   with room lays the page out exactly as before, and a tall one does not
+   stretch the boxes into pillars.
+
+   Only where four slots can share a screen at a usable size: two across or more
+   (wider than 680px) and a window at least 520px tall -- room for two rows with
+   a title and a hint in each. Below either the page scrolls as it did, and the
+   closing row sticks to the foot of the window instead (further down), so the
+   button is in reach without scrolling to it.
+
+   Written as ranges, and the fallback as their exact complement, on purpose:
+   Windows display scaling gives the viewport fractional CSS sizes, and a
+   min-height: 520px / max-height: 519px pair leaves a window 519.2px tall
+   matching neither -- the old layout, with the button below the fold again.
+   -------------------------------------------------------------------------- */
+@media (width > 680px) and (height >= 520px) {
+  .upload-page {
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100vh - var(--topbar-h) - 2 * var(--page-pad));
+    max-height: calc(100dvh - var(--topbar-h) - 2 * var(--page-pad));
+  }
+  .upload-page .upload {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 20px 24px 18px;
+  }
+  /* First thing in the card, so the card's padding is the space above it. */
+  .upload-page .upload__rule { margin: 0 0 12px; }
+  /* The one part that gives. No grow: with room to spare the boxes keep their
+     own height rather than stretching to fill the window. */
+  .upload-page .drops {
+    flex: 0 1 auto;
+    min-height: 0;
+    grid-auto-rows: minmax(0, 1fr);
+  }
+  .upload-page .dropslot {
+    container: dropslot / size;
+    /* A caption and a 235px box -- what a slot asks for when the window has
+       room, and a few px more than its fullest contents need (254px, below),
+       so the resting layout never sits on a step's edge. Size containment
+       keeps the contents from asking for it themselves. */
+    contain-intrinsic-block-size: 262px;
+    min-height: 0;
+  }
+  .upload-page .drop { min-height: 0; }
+  /* Never squeezed. The title clips its own overflow, and an overflow-clipping
+     grid item's minimum is zero -- so in a box a few px short it was pressed
+     flat, losing its descenders ("Draq & drop"). One line of it is the floor. */
+  .upload-page .drop__title { min-height: 1.5em; }
+  /* Bounded, so a wider font (Poppins leads the stack) cannot add a line the
+     steps below did not budget for: the hint stops at three lines, the example
+     filename at one. */
+  .upload-page .drop__hint {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow: hidden;
+  }
+  .upload-page .drop__eg {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .upload-page .alert--icon,
+  .upload-page .progress { flex: none; margin-top: 14px; }
+  .upload-page .upload__foot { flex: none; margin-top: 16px; padding-top: 14px; }
+}
+
+/* A slot's contents, stepped down by the height it was given. Only ever
+   matches on the upload page in the layout above -- nothing else names a
+   dropslot container.
+
+   Each step takes over while the one above it still has about 4px to spare,
+   worked from what the contents really measure: a 27px caption, a 2px border,
+   3px between rows, a 22.5px title and 18.1px hint lines. What each step
+   needs, caption included -- full with the example: 254; without it: 228;
+   44px glyph and two hint lines: 174; 34px glyph and one line: 140; no glyph:
+   97; no hint: 76; the last, tightest step: 57.
+
+   Every rule here is scoped to .upload-page like the block above, and that is
+   load-bearing, not tidiness: the block's `.upload-page .drop__hint` outranks a
+   bare `.drop__hint`, so an unscoped step could never re-clamp or hide it. */
+@container dropslot (max-height: 257px) {
+  .upload-page .drop__eg { display: none; }
+}
+@container dropslot (max-height: 231px) {
+  .upload-page .drop { padding: 14px 16px; }
+  .upload-page .drop__glyph { width: 44px; height: 44px; margin-bottom: 8px; border-radius: 13px; }
+  .upload-page .drop__glyph svg { width: 21px; height: 21px; }
+  .upload-page .drop__hint { -webkit-line-clamp: 2; line-clamp: 2; }
+}
+@container dropslot (max-height: 177px) {
+  .upload-page .drop { padding: 12px 14px; }
+  .upload-page .drop__glyph { width: 34px; height: 34px; margin-bottom: 6px; border-radius: 10px; }
+  .upload-page .drop__glyph svg { width: 17px; height: 17px; }
+  .upload-page .drop__hint { -webkit-line-clamp: 1; line-clamp: 1; }
+}
+/* Without the glyph the name rises to the box's middle, level with the
+   remove button in its top corner -- so a filled box keeps its name clear of
+   it, on both sides so it stays centred. */
+@container dropslot (max-height: 143px) {
+  .upload-page .drop__glyph { display: none; }
+  .upload-page .drop--filled { padding-inline: 44px; }
+}
+@container dropslot (max-height: 100px) {
+  .upload-page .drop__hint { display: none; }
+}
+/* The tightest: a box can be barely taller than one line here (34px with all
+   four files in, a long server error and a window 520px tall), so the remove
+   button leaves its corner -- 9px down and 27px tall, it would hang out of the
+   box -- and sits a little smaller on the box's middle instead. */
+@container dropslot (max-height: 79px) {
+  .upload-page .drop { padding-block: 4px; }
+  .upload-page .drop__title { font-size: 13px; }
+  .upload-page .drop__clear { top: 50%; transform: translateY(-50%); width: 24px; height: 24px; }
+}
+
+/* Phones and very short windows, where the page still scrolls: the closing row
+   rides along the foot of the window, so the button is on screen however far
+   down the slots have been scrolled. It bleeds to the card's edges and wears
+   the card's colour -- over an opaque base, because --surface itself is
+   translucent and the captions sliding under it would show through. The exact
+   complement of the fit query above, so every window gets one or the other. */
+@media (width <= 680px), (height < 520px) {
+  .upload-page .upload__foot {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    margin: 18px -26px 0;
+    padding: 12px 26px;
+    background-color: var(--bg);
+    background-image: linear-gradient(var(--surface), var(--surface));
+    box-shadow: 0 -12px 20px -16px rgba(0, 0, 0, 0.45);
+  }
+}
+
+/* Narrower than 788px the status line and the button stop fitting on one row
+   -- the line's longest wording ("Choose the GRN report, the ageing report…")
+   needs the width -- and the button, wrapped under it, sat against the card's
+   left edge. There it is centred instead. The line takes a row of its own at
+   every wording below this width, so the button does not hop between beside
+   the text and under it as the wording changes length. */
+@media (width < 788px) {
+  .upload-page .upload__ready { flex-basis: 100%; }
+  .upload-page .upload__foot { justify-content: center; }
+}
 
 
 /* --- summary tiles, which double as the status tabs.
@@ -1461,6 +2179,20 @@ select.picker__input:disabled { opacity: 0.55; cursor: not-allowed; }
   margin-bottom: 22px;
   perspective: 1200px;
 }
+/* A row with only one or two cards on it: sized to the card rather than to the
+   row, so a lone figure does not stretch the width of the workspace. */
+.cards--few {
+  grid-template-columns: repeat(auto-fit, minmax(230px, 300px));
+  justify-content: start;
+}
+
+/* The Back button over the cards (components/BackButton.jsx): the small ghost
+   button, with its arrow on the same line as the words, left-aligned on a
+   line of its own so it reads as a step back out of the row below rather
+   than as one of the page's actions. */
+.back-row { display: flex; margin-bottom: 12px; }
+.back-btn { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+
 .stat {
   --stat-tint: transparent;
   --stat-key: var(--border-strong);
@@ -1474,45 +2206,133 @@ select.picker__input:disabled { opacity: 0.55; cursor: not-allowed; }
   background-color: var(--surface);
   font: inherit;
   color: inherit;
-  transform-style: preserve-3d;
-  box-shadow: var(--lip), inset 0 0 0 200px var(--stat-tint),
-    0 var(--edge-h) 0 -1px var(--edge), var(--shadow-2);
-  transition: transform 0.28s cubic-bezier(0.2, 0.7, 0.3, 1), box-shadow 0.28s ease,
-    border-color 0.28s ease;
+  /* A stacking context of its own, so the sheen below can sit at z-index -1:
+     above the card's tinted face, beneath its text. */
+  isolation: isolate;
+  box-shadow: var(--lip), inset 0 0 0 200px var(--stat-tint), var(--shadow-2);
+  transition: transform 0.4s var(--ease-out), box-shadow 0.35s ease, border-color 0.35s ease;
 }
-/* The status key, inlaid down the left edge of the pour and lit from within. */
+/* The status key, inlaid down the left edge and lit from within. `right` and
+   `height` undo the .card::before hairline's own -- a stat is a .card too, and
+   left in place they squashed this bar to a 1px dash in the top-left corner. */
 .stat::before {
   content: "";
   position: absolute;
   left: 0;
+  right: auto;
   top: 14px;
   bottom: 14px;
-  width: 5px;
-  border-radius: 0 5px 5px 0;
+  height: auto;
+  width: 4px;
+  border-radius: 0 4px 4px 0;
   background: var(--stat-key);
   box-shadow: 0 0 14px var(--stat-key);
   opacity: 0.9;
+  transition: top 0.35s var(--ease-out), bottom 0.35s var(--ease-out);
+}
+/* Two layers: a glow in the card's own status colour bleeding in from the top
+   right, and a band of light parked off the left edge that crosses the card
+   on hover. The band only transitions on the way in, so leaving the card
+   snaps it back out of sight rather than sweeping it back. */
+.stat::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    linear-gradient(110deg, transparent 42%, rgba(255, 255, 255, 0.09) 50%, transparent 58%),
+    radial-gradient(160px 110px at 100% 0%, var(--stat-key), transparent 72%);
+  background-size: 260% 100%, 100% 100%;
+  background-repeat: no-repeat;
+  background-position: 100% 0, 0 0;
+  opacity: 0.32;
+  transition: opacity 0.35s ease;
+}
+[data-theme="light"] .stat::after {
+  background:
+    linear-gradient(110deg, transparent 42%, rgba(255, 255, 255, 0.75) 50%, transparent 58%),
+    radial-gradient(160px 110px at 100% 0%, var(--stat-key), transparent 72%);
+  background-size: 260% 100%, 100% 100%;
+  background-repeat: no-repeat;
+  background-position: 100% 0, 0 0;
+  opacity: 0.14;
 }
 .stat:hover {
   transform: translateY(-5px) rotateX(5deg);
-  box-shadow: var(--lip), inset 0 0 0 200px var(--stat-tint),
-    0 12px 0 -1px var(--edge), var(--shadow-3);
+  border-color: var(--border-strong);
+  box-shadow: var(--lip), inset 0 0 0 200px var(--stat-tint), var(--shadow-3);
 }
+.stat:hover::after {
+  background-position: 0% 0, 0 0;
+  opacity: 0.55;
+  transition: opacity 0.35s ease, background-position 0.9s var(--ease-out);
+}
+[data-theme="light"] .stat:hover::after { opacity: 0.26; }
+.stat:hover::before { top: 8px; bottom: 8px; }
 .stat:active { transform: translateY(-1px) rotateX(2deg); }
 .stat.is-active {
   border-color: var(--stat-key);
-  box-shadow: var(--ring), var(--lip), inset 0 0 0 200px var(--stat-tint),
-    0 var(--edge-h) 0 -1px var(--edge), var(--shadow-2);
+  box-shadow: 0 0 0 1px var(--stat-key), var(--lip), inset 0 0 0 200px var(--stat-tint),
+    0 16px 36px -14px color-mix(in srgb, var(--stat-key) 60%, transparent);
 }
+.stat.is-active::before { animation: key-glow 2.4s ease-in-out infinite; }
 .stat__label { font-weight: 600; font-size: 12.5px; color: var(--muted); }
 .stat__value { font-size: 28px; font-weight: 700; line-height: 1.25; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
 .stat__amount { font-weight: 600; font-variant-numeric: tabular-nums; }
 .stat__hint { font-size: 12px; color: var(--muted); margin-top: 2px; }
 
+/* The whole population, so it takes the brand colour rather than one of the
+   semantic rungs: it is not a verdict on anything, it is everything the three
+   cards after it divide up. */
+.stat--all { --stat-tint: rgba(245, 134, 51, 0.14); --stat-key: var(--brand); }
+.stat--all .stat__value, .stat--all .stat__amount { color: var(--brand); }
+[data-theme="light"] .stat--all { --stat-tint: rgba(245, 134, 51, 0.11); }
 .stat--pending { --stat-tint: var(--st-pending-soft); --stat-key: var(--st-pending); }
 .stat--pending .stat__value, .stat--pending .stat__amount { color: var(--st-pending); }
 .stat--valid { --stat-tint: var(--st-matched-soft); --stat-key: var(--st-matched); }
 .stat--valid .stat__value, .stat--valid .stat__amount { color: var(--st-matched); }
+/* The BPAD register: a different table's answer about the same GRNs, so it
+   takes the informational blue rather than a pending/verdict colour. */
+.stat--bpad { --stat-tint: var(--st-review-soft); --stat-key: var(--st-review); }
+.stat--bpad .stat__value, .stat--bpad .stat__amount { color: var(--st-review); }
+
+/* One card per value of the BPAD register's Pending With Dept. column, on the
+   BPAD view. Deliberately toneless: these are a filter rather than a verdict,
+   there can be a dozen of them, and a dozen colours would say nothing. The key
+   bar stays the neutral one .stat defaults to, so the row reads as four
+   coloured counts followed by a group of plain ones. */
+.stat--dept { --stat-key: var(--border-strong); }
+
+/* The one desk card that goes somewhere: Accounts, which opens the Accounts
+   section rather than narrowing the register to itself. It takes that
+   section's tone, so the card and the view it leads to are the same colour,
+   and an arrow says it leaves -- the row's other cards narrow in place, and a
+   card that quietly did something else would be found out by pressing it. */
+.stat--go .stat__go {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  color: var(--st-matched);
+  opacity: 0.5;
+  transition: transform 0.32s var(--ease-spring), opacity 0.2s ease;
+}
+.stat--go:hover .stat__go { opacity: 1; transform: translateX(3px); }
+
+/* The GRNs the BPAD register has no entry for -- the Pending GRNs at GRN Store
+   card on the Total GRNS row, and the Pending view's desk for them. Amber rather
+   than red: it is work outstanding -- a delivery with no vendor invoice raised
+   against it yet -- and not an error, which is the same reading Pending takes
+   the colour for. */
+.stat--missing { --stat-tint: var(--warn-soft); --stat-key: var(--warn); }
+.stat--missing .stat__value, .stat--missing .stat__amount { color: var(--warn); }
+
+/* Not Integrated in Accounts, on the BPAD view: bills BPAD says Accounts
+   received that the Vendor Ageing report has no GRN for. Red rather than the
+   amber above: that is not work still on its way, it is two systems that
+   disagree about a bill one of them says it already has. */
+.stat--gap { --stat-tint: var(--danger-soft); --stat-key: var(--danger); }
+.stat--gap .stat__value, .stat--gap .stat__amount { color: var(--danger); }
 
 /* The four CSD stages. They borrow the same semantic rungs rather than
    inventing four more colours: queued is work outstanding, so it takes the
@@ -1525,64 +2345,603 @@ select.picker__input:disabled { opacity: 0.55; cursor: not-allowed; }
 .stat--approved { --stat-tint: var(--ok-soft); --stat-key: var(--ok); }
 .stat--approved .stat__value, .stat--approved .stat__amount { color: var(--ok); }
 .stat--rejected { --stat-tint: var(--danger-soft); --stat-key: var(--danger); }
+/* The brand tone as a card, matching the "Handover by CSD" pill in the Status
+   column. The Accounts Queue card wore it until it went neutral with the
+   cheque cards beside it (see ACCOUNTS_QUEUE_CARD in
+   services/resultsViews.js); the Activity logs' Vendor Master card still does
+   (CATEGORY_TONES in pages/Logs.jsx). */
+.stat--moved_to_accounts { --stat-tint: var(--brand-100); --stat-key: var(--brand); }
+.stat--moved_to_accounts .stat__value, .stat--moved_to_accounts .stat__amount { color: var(--brand-700); }
 .stat--rejected .stat__value, .stat--rejected .stat__amount { color: var(--danger); }
+
+/* Compact cards, on the HIS vs FOCUS Reco screen (the Results, Accounts
+   Department and CS Department screens use the chips further down):
+   the cards only pick a view, and at full size a row of them pushed the table
+   below the fold. Less padding, a smaller number and amount, and tiles of
+   220px and up, as many as the row holds, sharing its width -- wide enough
+   that a hint stays on one line and the Not Required card's two halves sit
+   side by side with a crore-sized amount in each. auto-fill rather than auto-fit, so a short row -- one or two
+   cards -- keeps tiles that size instead of stretching them across, which also
+   covers what .cards--few does; this comes after it and wins. The status key
+   and the "opens a section" arrow shrink in with the padding. After the tone
+   rules above, so the arrow's placement here outranks .stat--go's own at the
+   same specificity.
+
+   Each tile is a column with its content at the top: a row is as tall as its
+   tallest tile, and a button centres its content by default, which left the
+   shorter tiles' figures floating halfway down. */
+.cards--compact {
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.cards--compact .stat {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  padding: 11px 14px 11px 18px;
+  border-radius: var(--r);
+}
+.cards--compact .stat::before { top: 9px; bottom: 9px; width: 3px; }
+.cards--compact .stat:hover { transform: translateY(-3px) rotateX(4deg); }
+.cards--compact .stat:hover::before { top: 6px; bottom: 6px; }
+.cards--compact .stat__label { font-size: 12px; }
+.cards--compact .stat__value { font-size: 21px; line-height: 1.2; }
+.cards--compact .stat__amount { font-size: 12.5px; }
+.cards--compact .stat__hint { font-size: 11.5px; margin-top: 1px; }
+.cards--compact .stat__go { top: 10px; right: 10px; }
+/* Room for that arrow, so a long label stops short of it. */
+.cards--compact .stat--go .stat__label { padding-right: 16px; }
+
+/* A card of two halves -- the Not Required pair on the Accounts row
+   (components/PairCard.jsx). The frame is not a control; each half is its own
+   button and filter, so the halves carry the pointer, the hover and the pressed
+   mark, and the card takes the ring while either is pressed. A hairline keeps
+   the two apart. Scoped under .stat--pair so it outranks the global button
+   rules, hover included. After the compact rules, so its smaller number wins
+   there at the same specificity. */
+.stat--pair { cursor: default; }
+.stat__halves {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 3px -6px 0;
+}
+.stat--pair .stat__half {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  padding: 3px 6px 4px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  box-shadow: none;
+  font: inherit;
+  font-weight: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.stat--pair .stat__half + .stat__half { box-shadow: inset 1px 0 0 var(--border); }
+.stat--pair .stat__half:hover:not(:disabled) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+/* The pressed half: a soft brand wash and its name in the brand colour --
+   the card's own ring already says the filter is on, so no box of its own. */
+.stat--pair .stat__half.is-active,
+.stat--pair .stat__half.is-active:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--brand) 9%, transparent);
+}
+.stat__half-label { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.stat--pair .stat__half.is-active .stat__half-label { color: var(--brand-700, var(--brand)); }
+.stat--pair .stat__value { font-size: 19px; line-height: 1.2; }
+/* Breaks only after the ₹, never inside the figure. */
+.stat--pair .stat__amount { font-size: 11.5px; overflow-wrap: normal; }
+/* Too narrow for two amounts side by side -- a phone's half-width tile -- the
+   halves stack, each on two lines: its name and count, then its amount. About
+   the height of the tiles beside it, so the row does not grow round it. Sized
+   by the card's own width rather than the window's, since the grid decides how
+   wide a tile is. It keeps its place in the row either way: made to span a row
+   of its own, it left a hole where it would have gone. */
+.stat--pair { container-type: inline-size; }
+/* The width queried is the card's content box -- a 220px tile less its
+   border and padding is 186px -- so anything narrower than the grid's own
+   minimum tile stacks, and every tile the grid lays out on a wider screen
+   keeps its halves side by side. */
+@container (max-width: 185px) {
+  .stat__halves { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .stat--pair .stat__half {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    column-gap: 8px;
+  }
+  .stat--pair .stat__half .stat__amount { grid-column: 1 / -1; }
+  .stat--pair .stat__value { font-size: 17px; }
+  .stat--pair .stat__half + .stat__half { box-shadow: inset 0 1px 0 var(--border); }
+}
+
+/* Phones: the compact tiles two to a row, sharing the width, rather than one
+   down the left with the rest of the line empty. */
+@media (max-width: 640px) {
+  .cards--compact {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .cards--compact .stat { padding: 9px 12px 9px 16px; }
+  .cards--compact .stat__value { font-size: 19px; }
+  .cards--compact .stat__amount { font-size: 12px; overflow-wrap: anywhere; }
+}
+
+/* --- The summary row as outlined chips, on the Results, Accounts Department
+   and CS Department screens.
+
+   Even compact, the tiles shared the row's width between them, so four cards
+   stretched into four broad slabs; and a strip of tabs inside one bar, tried
+   next, lost the thing that made the chosen card easy to find -- its border.
+   So each figure is its own small card again, sized to its own words: the
+   name on one line, then the count in its tone with the amount beside it.
+   Every chip wears its tone as a border, softened at rest, and the chosen one
+   takes the ring the tiles' active card has always had: border and ring in
+   its key, its tint, and a glow of the same colour beneath.
+
+   A chip has no line for the hint, so the hint leads the tooltip instead (see
+   tabTitle in services/resultsViews.js) and stays in the button's text, off
+   screen, for a screen reader. The tone classes, `.is-active` and `aria-pressed` are the
+   tiles' own; only the shape changes. After every rule above, so each
+   override here wins at the same specificity. */
+.cards--tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  /* A little more between lines than between chips, so a chosen chip's glow
+     clears the top of the chip under it when the row wraps. */
+  gap: 10px 8px;
+  margin-bottom: 16px;
+  perspective: none;
+  /* How strongly the chosen chip's glow is coloured. The dark ground takes
+     the tiles' 60%; on daylight the same mix went muddy under the darker
+     light-skin tones, so it is eased back there. */
+  --chip-glow: 60%;
+  /* The corner glow's strength at rest, under the pointer and chosen. */
+  --chip-sheen: 0.14;
+  --chip-sheen-hover: 0.24;
+  --chip-sheen-on: 0.26;
+  /* The band of light that crosses a chip on hover, as it crosses every card. */
+  --chip-shine: color-mix(in srgb, var(--text) 22%, transparent);
+  /* The Not Required pair's two segments, at rest and under the pointer. */
+  --half-bg: color-mix(in srgb, var(--text) 3%, transparent);
+  --half-edge: color-mix(in srgb, var(--text) 9%, transparent);
+  --half-bg-hover: color-mix(in srgb, var(--text) 7%, transparent);
+  --half-edge-hover: color-mix(in srgb, var(--text) 16%, transparent);
+}
+/* Daylight: a softer glow, and white segments with a hairline rather than a
+   grey wash, which turned beige over the chosen pair's peach tint. */
+[data-theme="light"] .cards--tabs {
+  --chip-glow: 42%;
+  --chip-sheen: 0.08;
+  --chip-sheen-hover: 0.14;
+  --chip-sheen-on: 0.14;
+  --chip-shine: var(--surface);
+  --half-bg: var(--surface);
+  --half-edge: var(--border);
+  --half-bg-hover: var(--surface);
+  --half-edge-hover: var(--border-strong);
+}
+
+/* One chip. --chip-key and --chip-tint are what the chosen state paints
+   with: the card's own tone, except on the toneless desk cards (below).
+   --chip-edge is the resting border, the key mixed into the ordinary
+   hairline so a row of ten does not shout; hover firms it up. */
+.cards--tabs .stat {
+  --chip-key: var(--stat-key);
+  --chip-tint: var(--stat-tint);
+  --chip-edge: color-mix(in srgb, var(--stat-key) 42%, var(--border));
+  --chip-edge-hover: color-mix(in srgb, var(--stat-key) 72%, var(--border));
+  --chip-wash: color-mix(in srgb, var(--stat-tint) 45%, transparent);
+  --chip-wash-hover: color-mix(in srgb, var(--stat-tint) 85%, transparent);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    "label label"
+    "value amount";
+  align-items: baseline;
+  align-content: center;
+  column-gap: 8px;
+  row-gap: 1px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 8px 14px 9px;
+  border: 1px solid var(--chip-edge);
+  border-radius: var(--r);
+  background-color: var(--surface);
+  background-image: var(--face);
+  box-shadow: var(--lip), inset 0 0 0 200px var(--chip-wash), var(--shadow-1);
+  transition: transform 0.3s var(--ease-out), box-shadow 0.3s ease, border-color 0.3s ease,
+    background-color 0.3s ease;
+}
+
+/* The desk cards have no tone of their own -- their key is the neutral
+   border, which mixed into the hairline all but vanished, and even
+   --border-strong is faint on daylight -- so they rest on a plain grey edge
+   drawn from the muted text colour, hover towards the brand, and, chosen,
+   borrow the brand colour outright: a grey ring on a grey row would not say
+   "this one". The Not Required frame is a desk card too, so it follows the
+   same rule. */
+.cards--tabs .stat--dept {
+  --chip-edge: color-mix(in srgb, var(--muted) 40%, var(--border));
+  --chip-edge-hover: color-mix(in srgb, var(--brand) 50%, var(--border-strong));
+  --chip-wash-hover: color-mix(in srgb, var(--brand-50) 55%, transparent);
+}
+.cards--tabs .stat--dept.is-active {
+  --chip-key: var(--brand);
+  --chip-tint: var(--brand-50);
+}
+
+/* No left key bar: the border carries the tone now. */
+.cards--tabs .stat::before { content: none; }
+
+/* Two layers, as on every card: a faint glow in the chip's tone from the top
+   right, and a band of light parked off the left edge that crosses on hover. */
+.cards--tabs .stat::after {
+  background:
+    linear-gradient(110deg, transparent 42%, var(--chip-shine) 50%, transparent 58%),
+    radial-gradient(120% 150% at 100% 0%, var(--chip-key), transparent 62%);
+  background-size: 260% 100%, 100% 100%;
+  background-repeat: no-repeat;
+  background-position: 100% 0, 0 0;
+  opacity: var(--chip-sheen);
+}
+
+.cards--tabs .stat__label {
+  grid-area: label;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--muted);
+  transition: color 0.2s ease;
+}
+/* The count stays the headline, in its tone; the amount is the second figure,
+   so it steps back to the secondary text colour. */
+.cards--tabs .stat__value {
+  grid-area: value;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+.cards--tabs .stat__amount {
+  grid-area: amount;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+/* The brand orange on its own peach tint is too faint to read at this size on
+   daylight; the darker brand step is the same colour, legible. */
+[data-theme="light"] .cards--tabs .stat--all .stat__value { color: var(--brand-700); }
+
+/* The hint lives in the tooltip; kept here for screen readers only. */
+.cards--tabs .stat__hint {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* --- hover, press, focus. Hover lifts a pixel, firms the edge and the tint,
+   and sends the light across. Scoped two classes deep so it outranks the
+   global button hover, whose `background` shorthand would otherwise wipe the
+   face sheen -- which is why the background is restated. Nothing that takes
+   up room changes between states, so pressing never shifts the row. */
+.cards--tabs .stat:hover {
+  transform: translateY(-1px);
+  border-color: var(--chip-edge-hover);
+  background-color: var(--surface);
+  background-image: var(--face);
+  box-shadow: var(--lip), inset 0 0 0 200px var(--chip-wash-hover), var(--shadow-2);
+}
+.cards--tabs .stat:hover .stat__label { color: var(--text-2); }
+.cards--tabs .stat:hover::after {
+  background-position: 0% 0, 0 0;
+  opacity: var(--chip-sheen-hover);
+  transition: opacity 0.35s ease, background-position 0.9s var(--ease-out);
+}
+.cards--tabs .stat:active { transform: translateY(0); }
+/* Keyboard focus: an outline standing clear of the chip in the text colour.
+   The app's usual ring is brand orange, which is exactly what a chosen desk
+   chip wears, so here it would read as a second selection. */
+.cards--tabs .stat:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--text) 78%, transparent);
+  outline-offset: 3px;
+}
+
+/* --- the chosen chip: the tiles' active card, whole. Its name lifts to the
+   full text colour too, so the choice does not rest on colour alone. */
+.cards--tabs .stat.is-active,
+.cards--tabs .stat.is-active:hover {
+  border-color: var(--chip-key);
+  box-shadow: 0 0 0 1px var(--chip-key), var(--lip), inset 0 0 0 200px var(--chip-tint),
+    0 16px 36px -14px color-mix(in srgb, var(--chip-key) var(--chip-glow), transparent);
+}
+.cards--tabs .stat.is-active .stat__label { color: var(--text); }
+.cards--tabs .stat.is-active::after { opacity: var(--chip-sheen-on); }
+
+/* --- a chip that opens another section rather than filtering: the arrow sits
+   in a small round badge in the chip's tone, in a column of its own at the end
+   of the name's line, and nudges forward on hover. Pulled in by its margins so
+   it does not make that line any taller. */
+.cards--tabs .stat--go {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "label label go"
+    "value amount amount";
+}
+.cards--tabs .stat--go .stat__go {
+  grid-area: go;
+  position: static;
+  align-self: center;
+  justify-self: end;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  margin: -3px -5px -3px 6px;
+  padding: 4px;
+  border-radius: var(--r-pill);
+  color: var(--stat-key);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 35%, transparent);
+  opacity: 0.9;
+}
+.cards--tabs .stat--dept .stat__go { color: var(--text-2); }
+.cards--tabs .stat--go:hover .stat__go { opacity: 1; transform: translateX(2px); }
+
+/* --- the Not Required pair: a frame holding two segment buttons, the name
+   above them. The frame is not a control, so it holds still under the pointer
+   and keeps its resting (or chosen) look; only the halves answer. Not a size
+   container here: a chip sized by its content cannot also size its content by
+   itself, and would collapse. */
+.cards--tabs .stat--pair {
+  container-type: normal;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  /* Stretch, not the chips' baseline: in a column that falls back to a start
+     alignment which ignored the segments' negative margins. */
+  align-items: stretch;
+  gap: 0;
+  cursor: default;
+}
+.cards--tabs .stat--pair:hover { transform: none; }
+.cards--tabs .stat--pair:hover::after { background-position: 100% 0, 0 0; }
+.cards--tabs .stat--pair:not(.is-active):hover {
+  border-color: var(--chip-edge);
+  box-shadow: var(--lip), inset 0 0 0 200px var(--chip-wash), var(--shadow-1);
+}
+.cards--tabs .stat--pair:not(.is-active):hover .stat__label { color: var(--muted); }
+.cards--tabs .stat--pair:not(.is-active):hover::after { opacity: var(--chip-sheen); }
+/* The segments' text lines up under the name; their outlines sit in the
+   frame's padding. */
+.cards--tabs .stat__halves {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 2px -7px 0;
+}
+.cards--tabs .stat--pair .stat__half {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 6px;
+  padding: 1px 7px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--half-bg);
+  box-shadow: inset 0 0 0 1px var(--half-edge);
+  white-space: nowrap;
+  transition: background-color 0.2s ease, box-shadow 0.2s ease;
+}
+.cards--tabs .stat--pair .stat__half:hover:not(:disabled) {
+  background: var(--half-bg-hover);
+  box-shadow: inset 0 0 0 1px var(--half-edge-hover);
+}
+/* The pressed half: a brand wash, a brand outline and its name in the brand
+   colour, inside the frame's own brand ring. */
+.cards--tabs .stat--pair .stat__half.is-active,
+.cards--tabs .stat--pair .stat__half.is-active:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--brand) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 45%, transparent);
+}
+.cards--tabs .stat--pair .stat__half:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--text) 78%, transparent);
+  outline-offset: -2px;
+}
+.cards--tabs .stat__half-label { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.cards--tabs .stat--pair .stat__half.is-active .stat__half-label { color: var(--brand-700); }
+.cards--tabs .stat--pair .stat__value { font-size: 16px; line-height: 1.2; }
+.cards--tabs .stat--pair .stat__amount { font-size: 11.5px; }
+
+/* --- a short row: the CS Department's four stage chips, with nothing else on
+   the line. Their names are single words ("Queued", "Rejected"), so sized to
+   their words they were four stubs at the left of an empty row; a common
+   minimum gives them the presence of a row of cards. Above phone width only --
+   there the chips already take half the row each. */
+@media (min-width: 641px) {
+  .cards--tabs.cards--roomy .stat { min-width: 230px; }
+}
+
+/* --- a group's title inside a row of chips: "Accounts", then "CSD", on the
+   Accounts row of the Results and Accounts Department screens (see
+   titledCards in services/resultsViews.js). The upload screen's section break
+   (.upload__rule): a tracked capital label with a hairline trailing off to
+   the right. A whole line of the wrapping row to itself, so the chips after it
+   start on the line below; a little air above every title but the first
+   parts one group from the last. */
+.cards--tabs .card-group__title {
+  flex: 0 0 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.cards--tabs .card-group__title:not(:first-child) { margin-top: 10px; }
+.cards--tabs .card-group__title::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, var(--brand-200), var(--border-strong) 25%, transparent);
+}
+
+/* --- phones: two chips to a line, each half the row, so the row reads as a
+   tidy block rather than a ragged cloud. The chip becomes a wrapping flex
+   box: a long name may take two lines, balanced so no word is left alone,
+   and the figures sit on the chip's bottom line, so neighbours line their
+   counts up. A chip left alone at the end stays half width rather than
+   stretching into a bar that looks like the pair. The pair needs both halves
+   side by side, so it takes a line of its own, each half splitting it evenly
+   with its amount under its name and count; nothing is reordered, and the
+   chip before it fills its line rather than leave a hole. */
+@media (max-width: 640px) {
+  /* Sized by the page, so it can be asked how wide it is (see below). */
+  .cards--tabs { container: summary-chips / inline-size; gap: 8px 6px; }
+  .cards--tabs .stat {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    align-content: space-between;
+    column-gap: 6px;
+    row-gap: 2px;
+    flex: 1 1 calc(50% - 3px);
+    max-width: calc(50% - 3px);
+    padding: 7px 10px 8px;
+  }
+  /* Two rules, not one list: a browser without :has() would drop the pair's
+     width along with it. */
+  .cards--tabs .stat--pair { max-width: 100%; }
+  .cards--tabs .stat:has(+ .stat--pair) { max-width: 100%; }
+  .cards--tabs .stat__label {
+    flex: 1 1 100%;
+    white-space: normal;
+    overflow: visible;
+    text-wrap: balance;
+  }
+  .cards--tabs .stat__value { order: 2; font-size: 17px; }
+  .cards--tabs .stat__amount { order: 3; font-size: 11.5px; }
+  .cards--tabs .stat--go .stat__label { flex-basis: calc(100% - 24px); }
+  .cards--tabs .stat--go .stat__go { order: 1; margin: -3px -4px -3px 0; }
+  .cards--tabs .stat--pair {
+    flex-basis: 100%;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    align-content: normal;
+  }
+  .cards--tabs .stat--pair .stat__halves { flex-wrap: nowrap; }
+  .cards--tabs .stat--pair .stat__half {
+    flex: 1 1 0;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      "hl value"
+      "amount amount";
+    column-gap: 6px;
+    padding: 3px 7px 4px;
+  }
+  .cards--tabs .stat--pair .stat__half-label { grid-area: hl; }
+  .cards--tabs .stat--pair .stat__half .stat__value { grid-area: value; }
+  .cards--tabs .stat--pair .stat__half .stat__amount { grid-area: amount; }
+}
+/* The narrowest phones -- a row under 350px, which is a 375px screen or less
+   once the page's padding is off -- have no room for a crore-sized amount
+   beside its count in half a row. Left to wrap, the amount dropped under the
+   count on some chips and not on their neighbours, and the counts stopped
+   lining up. So there every chip stacks the same way -- name, count, amount
+   -- and the name's row takes up any spare height, which keeps the figures on
+   the chip's foot level with its neighbour's however long either name is. */
+@container summary-chips (max-width: 349px) {
+  .cards--tabs .stat:not(.stat--pair) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: 1fr auto auto;
+    grid-template-areas:
+      "label go"
+      "value value"
+      "amount amount";
+    align-items: start;
+    align-content: stretch;
+    column-gap: 0;
+    row-gap: 0;
+  }
+  .cards--tabs .stat:not(.stat--pair) > .stat__value { padding-top: 3px; }
+  .cards--tabs .stat--go .stat__go { align-self: start; margin: -2px -4px -4px 6px; }
+}
+
+/* Forced colours drop the box-shadows that carry the chosen ring, the tint
+   and the pressed half's outline, so the choice is redrawn in outlines the
+   system colours can paint, with the chosen name underlined as a mark that
+   does not depend on colour at all. */
+@media (forced-colors: active) {
+  .cards--tabs .stat.is-active,
+  .cards--tabs .stat--pair .stat__half.is-active { outline: 2px solid Highlight; outline-offset: -1px; }
+  .cards--tabs .stat.is-active > .stat__label,
+  .cards--tabs .stat--pair .stat__half.is-active .stat__half-label {
+    text-decoration: underline 2px;
+    text-underline-offset: 3px;
+  }
+  .cards--tabs .stat:focus-visible { outline: 3px solid CanvasText; outline-offset: 2px; }
+  .cards--tabs .stat--pair .stat__half:focus-visible { outline: 2px solid CanvasText; outline-offset: 1px; }
+}
+
+/* No lift, sweep or arrow nudge for anyone who has asked for less motion. */
+@media (prefers-reduced-motion: reduce) {
+  .cards--tabs .stat,
+  .cards--tabs .stat::after,
+  .cards--tabs .stat:hover::after,
+  .cards--tabs .stat__label,
+  .cards--tabs .stat--go .stat__go,
+  .cards--tabs .stat--pair .stat__half { transition: none; }
+  .cards--tabs .stat:hover,
+  .cards--tabs .stat--go:hover .stat__go { transform: none; }
+}
 
 /* --- toolbar */
 .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
-/* The strip is a segmented control, so its buttons must not wrap into a second
-   row. On a narrow screen it scrolls instead - without max-width it would be
-   the widest thing on the page and would stretch the whole layout past the
-   viewport, taking the cards and the table with it. */
-.toolbar__tabs {
+/* Pinned right. Nothing sits opposite it any more -- choosing a view moved up
+   to the head row, beside Location -- so the margin, not `space-between`, is
+   what holds this group against the right edge. */
+/* One line, in source order, while it fits; onto a second line, still held
+   right, once it does not. It used to be held to one line above phone width,
+   which was right for three controls -- but the Accounts view's toolbar now
+   carries five dropdowns and pickers, the search and Select multiple, which is
+   wider than a laptop window with the sidebar open, and a row that cannot wrap
+   runs off the page. */
+.toolbar__actions {
   display: flex;
-  gap: 4px;
-  max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: none;
-  background-color: var(--surface);
-  padding: 4px;
-  border-radius: var(--r-pill);
-  border: 1px solid var(--border);
-  /* A trough cut into the page, so the selected pill reads as sitting IN it. */
-  box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.32), inset 0 -1px 0 rgba(255, 226, 195, 0.06);
-}
-[data-theme="light"] .toolbar__tabs {
-  box-shadow: inset 0 2px 5px rgba(120, 96, 62, 0.10), inset 0 -1px 0 rgba(255, 255, 255, 0.90);
-}
-.toolbar__tabs::-webkit-scrollbar { display: none; }
-.tab {
-  flex: none;
-  display: flex;
-  align-items: center;
   gap: 8px;
-  padding: 7px 15px;
-  border: none;
-  border-radius: var(--r-pill);
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-weight: 550;
-  cursor: pointer;
-  box-shadow: none;
-}
-.tab:hover { background: var(--surface-3); color: var(--text); box-shadow: none; }
-.tab.is-active {
-  background: linear-gradient(180deg, var(--brand-600), var(--brand));
-  color: #fff;
-  box-shadow: inset 0 1px 0 rgba(255, 226, 198, 0.50), 0 2px 8px rgba(245, 134, 51, 0.34);
-}
-.tab__count { padding: 1px 7px; border-radius: var(--r-pill); background: rgba(128, 128, 128, 0.22); font-size: 11.5px; font-weight: 700; }
-.tab.is-active .tab__count { background: rgba(255, 255, 255, 0.26); }
-/* Pinned right. `space-between` on .toolbar does that while the tab strip is
-   there to sit opposite; the margin is what holds it on the CSD page, where
-   this group is the strip's only child. */
-.toolbar__actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-left: auto; }
-/* One line, in source order: filter, then search, then the export button.
-   Wrapping is kept for phone widths, where the three genuinely do not fit;
-   above that, letting them wrap put the filter on a line of its own above the
-   search rather than beside it. */
-@media (min-width: 641px) {
-  .toolbar__actions { flex-wrap: nowrap; }
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  min-width: 0;
+  margin-left: auto;
 }
 /* Neither field gives up width to the other when the row is tight. */
 .toolbar__actions > .stage-filter,
@@ -1600,8 +2959,66 @@ select.picker__input:disabled { opacity: 0.55; cursor: not-allowed; }
    button off the right edge of the page. */
 .stage-filter { padding: 7px 10px 7px 12px; font-size: 13px; cursor: pointer; }
 select.stage-filter { width: auto; min-width: 150px; }
+/* The Accounts toolbar's "Ageing as of" date: the day a bill with no cheque
+   yet counts its Ageing to. Its caption sits beside it rather than above, so
+   the control is the height of the filters around it. */
+.ageing-asof {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.ageing-asof input.stage-filter { width: auto; }
 .search::-webkit-search-cancel-button { cursor: pointer; }
-@media (max-width: 640px) { .search { width: 100%; } }
+/* Phones: the toolbar's controls share the width evenly -- dropdowns two to a
+   line, the "as of" date and the search a line each -- rather than wrapping
+   into a ragged right-hand edge of whatever happened to fit. */
+@media (max-width: 640px) {
+  .search { width: 100%; }
+  .toolbar__actions > select.stage-filter { flex: 1 1 140px; min-width: 0; }
+  .toolbar__actions > .ageing-asof { flex: 1 1 100%; }
+  .ageing-asof input.stage-filter { flex: 1; min-width: 0; }
+}
+
+/* The bulk-select checkbox column's own input -- pinned alongside Division
+   and GRN No, see .table__pin--select in the table pinning rules below.
+   Drawn from scratch (appearance: none) rather than left as the browser's own
+   box: an unstyled checkbox is a stark white square on this app's dark
+   surface, and the same one on the light theme reads nothing like the rest of
+   its form controls. The tick is a rotated border rather than an image, so it
+   needs no asset and follows currentColor for free. */
+.table__select input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  border: 1.5px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-3, var(--surface));
+  cursor: pointer;
+  display: inline-grid;
+  place-content: center;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.table__select input[type='checkbox']:hover { border-color: var(--brand); }
+.table__select input[type='checkbox']:focus-visible { outline: none; box-shadow: var(--ring); }
+.table__select input[type='checkbox']:checked {
+  background: var(--brand);
+  border-color: var(--brand);
+}
+.table__select input[type='checkbox']:checked::after {
+  content: '';
+  width: 5px;
+  height: 9px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg) translate(-1px, -1px);
+}
 
 /* --- table
 
@@ -1631,21 +3048,51 @@ select.stage-filter { width: auto; min-width: 150px; }
   top: 0;
   z-index: 2;
   padding: 12px 14px;
-  --face: linear-gradient(180deg, rgba(110, 88, 66, 0.30) 0%, rgba(30, 23, 16, 0.34) 100%);
-  background-color: var(--surface-3);
+  --face: linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, rgba(0, 0, 0, 0.10) 100%);
+  background-color: var(--table-head-bg);
   color: var(--text-2);
   text-align: left;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.07em;
   border-bottom: 1px solid var(--border-strong);
-  box-shadow: inset 0 1px 0 rgba(255, 226, 195, 0.10);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 [data-theme="light"] .table th {
-  --face: linear-gradient(180deg, rgba(255, 255, 255, 0.80) 0%, rgba(196, 176, 146, 0.16) 100%);
+  --face: linear-gradient(180deg, rgba(255, 255, 255, 0.80) 0%, rgba(226, 232, 242, 0.40) 100%);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.90);
 }
+
+/* An ageing column's header that sorts the table (SortableTh in
+   components/ResultsTable.jsx): the header's own words as a button, with the
+   arrows after them. Nothing of a button's look -- no pill, no fill, no lip --
+   so it reads as the header it is; the arrows are what say it can be pressed,
+   faint at rest and full once the column is the sort, when the words take the
+   brand colour too. Inline, so a right-aligned figure column keeps its header
+   to the right. */
+button.th-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  white-space: nowrap;
+}
+button.th-sort:hover:not(:disabled) { background: none; border-color: transparent; color: var(--text); }
+button.th-sort svg { flex: none; opacity: 0.4; transition: opacity 0.15s ease; }
+button.th-sort:hover svg,
+button.th-sort.is-sorted svg { opacity: 1; }
+button.th-sort.is-sorted { color: var(--brand-700); }
+button.th-sort:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
 
 /* --- the header stays, the rows move under it -----------------------------
 
@@ -1662,6 +3109,10 @@ select.stage-filter { width: auto; min-width: 150px; }
   --thead-group-h: 30px;
   overflow: auto;
   max-height: max(340px, calc(100vh - 240px));
+  /* The visible height, where the browser knows it: on a phone 100vh counts
+     the address bar the page is drawn under, and the table's foot would sit
+     behind it. */
+  max-height: max(340px, calc(100dvh - 240px));
   /* The page behind must not start moving the moment the rows reach their end. */
   overscroll-behavior: contain;
 }
@@ -1688,25 +3139,104 @@ select.stage-filter { width: auto; min-width: 150px; }
 }
 .table-wrap--sticky thead tr + tr th { top: var(--thead-group-h); }
 
-/* --- the GRN number stays put ---------------------------------------------
+/* --- the table, while its rows are asked for again --------------------------
+
+   TableFrame (components/TableFrame.jsx). The Loading pill in the middle of
+   the window shows only until a screen's first rows arrive; after that a
+   filter, a card, a page or a sort asks again with the old rows left up, and
+   a slow answer read as the press having done nothing. So the frame says it
+   over the table itself: the rows dim and take no clicks -- they are about to
+   be replaced, and an action on one would act on the view just left -- a bar
+   sweeps the top edge, and the Loading pill stands in the middle of the box.
+   The header keeps its look: it is not what is changing.
+
+   Over the box, not in it: the box is what scrolls, and anything inside would
+   scroll off with the rows. Above the table's own layers (a pinned header
+   cell is 4), under the top bar (30). Held back a beat as the Loading pill is,
+   so an answer that comes at once does not flash it, and let go of at once.
+   The rows still scroll under it: it takes no clicks, and a wheel turned over
+   the dimmed rows reaches the box. */
+.table-frame { position: relative; }
+.table-frame > .table-wrap tbody { transition: opacity 0.15s ease; }
+.table-frame.is-loading > .table-wrap tbody {
+  opacity: 0.35;
+  pointer-events: none;
+  transition: opacity 0.25s ease 0.12s;
+}
+.table-loader {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: var(--r-lg);
+  pointer-events: none;
+  animation: fade-in 0.3s ease 0.12s backwards;
+}
+/* The upload's indeterminate sweep (.progress__bar), along the table's top edge. */
+.table-loader::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 38%;
+  height: 3px;
+  border-radius: var(--r-pill);
+  background: linear-gradient(90deg, transparent, var(--brand-600), var(--brand) 55%, var(--accent), transparent);
+  box-shadow: 0 0 12px var(--brand-200);
+  animation: progress-sweep 1.25s ease-in-out infinite;
+}
+/* Over a table the pill has rows of figures all round it rather than a quiet
+   page, so it stands further forward than the Loading pill: darker words and a
+   deeper shadow, in either theme. */
+.table-loader__pill {
+  color: var(--text-2);
+  font-weight: 600;
+  box-shadow: var(--lip), var(--shadow-1), var(--shadow-3);
+}
+
+/* --- Division and GRN No stay put ------------------------------------------
 
    These tables run to twenty columns and are read by scrolling sideways, at
    which point every row is a line of figures with nothing on it saying which
-   GRN they belong to. The GRN number is what every one of them is looked up
-   by, so it holds the left edge and the rest of the row travels under it.
+   GRN they belong to. Division and GRN No are what every one of them is
+   looked up by, so together they hold the left edge and the rest of the row
+   travels under them.
 
-   Under, not beside: `left: 0` pins this cell to the edge of the scroller, and
-   the columns that sit before it -- Division, Warehouse, the Match pill -- slide
-   beneath it and out of sight rather than being pinned too. That is the trade
+   Under, not beside: the two hold the edge of the scroller between them, and
+   the columns that sit before them -- Warehouse, the Match pill -- slide
+   beneath and out of sight rather than being pinned too. That is the trade
    this makes. Freezing the whole leading block instead would mean knowing the
    width of every column before this one, which an auto-width table does not
    have to tell anyone, and it would spend a third of a laptop screen on columns
-   that are not the one being looked for.
+   that are not the ones being looked for.
+
+   Two adjacent sticky cells need to know each other's width up front -- a
+   sticky `left` is a fixed offset, not "after the previous one", and an
+   auto-width table cannot promise Division stays whatever width it happened
+   to render at on the last row. --division-pin-w pins that width down for
+   Division (with an ellipsis for a code too long to fit) so GRN No's own
+   `left` has a fixed number to sit at rather than a guess.
 
    Hence the opaque fills: a translucent cell would show the row sliding
-   underneath it. And hence the border, which is the seam between what is held
-   and what is moving -- it reads as a divider before the scrolling starts,
-   which is the right thing for it to be then too. */
+   underneath it. And hence the border, on GRN No alone -- the seam between
+   what is held and what is moving -- it reads as a divider before the
+   scrolling starts, which is the right thing for it to be then too.
+
+   108px is sized to the header's own word, "DIVISION" -- the longest thing
+   the column ever has to hold, since the codes it shows ("SE1", and the like)
+   run shorter than that. */
+:root { --division-pin-w: 108px; }
+
+/* The base rule, unchanged from when GRN No was the only pinned cell: still
+   what the CSD queue and the Turnaround tab use on their own single pinned
+   column, where `left: 0` and the trailing border are exactly right. Results'
+   own table (Pending, Valid and Total GRNS) adds a modifier below for each of
+   its two pinned cells, which override the two properties that differ between
+   them; everything else here -- the sticky positioning, the stacking, the
+   opaque fills -- is shared by both cells and so stays on the base rule. */
 .table__pin {
   position: sticky;
   left: 0;
@@ -1718,6 +3248,70 @@ select.stage-filter { width: auto; min-width: 150px; }
      The seam is the ordinary gridline, for the same reason. */
   background-color: var(--table-bg);
   border-right: 1px solid var(--border);
+}
+/* Division holds the left edge instead, and carries no border of its own --
+   the seam belongs on the trailing edge of the frozen pair, not between the
+   two cells inside it. */
+.table__pin--division {
+  border-right: none;
+  width: var(--division-pin-w);
+  min-width: var(--division-pin-w);
+  max-width: var(--division-pin-w);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.table__pin--grn {
+  left: var(--division-pin-w);
+}
+/* The bulk-select checkbox, when "Select multiple" is on: a third pinned
+   column ahead of Division, sized to the checkbox rather than to a word.
+   It only ever exists alongside .table--pinned-select on the table itself
+   (see ResultsTable.jsx), which is what shifts Division and GRN No's own
+   `left` over to make room for it -- without that class neither this column
+   nor the shift exists, and the base two-column pinning above is untouched. */
+:root { --select-pin-w: 40px; }
+.table__pin--select {
+  left: 0;
+  border-right: none;
+  width: var(--select-pin-w);
+  min-width: var(--select-pin-w);
+  max-width: var(--select-pin-w);
+  text-align: center;
+}
+.table--pinned-select .table__pin--division {
+  left: var(--select-pin-w);
+}
+.table--pinned-select .table__pin--grn {
+  left: calc(var(--select-pin-w) + var(--division-pin-w));
+}
+/* The Action column, held against the RIGHT edge instead (the CSD queue): the
+   controls a row is worked with stay in reach however far it has been scrolled
+   sideways. Same sticky cell and opaque fills as the left pins above; only the
+   edge it holds and the side its seam is drawn on change. */
+.table__pin--action {
+  left: auto;
+  right: 0;
+  border-right: none;
+  border-left: 1px solid var(--border);
+}
+/* On a phone the frozen columns -- checkbox, Division, GRN No and Action,
+   some 400px between them -- would be wider than the screen, leaving nothing
+   to scroll. GRN No alone holds the left edge there (after the checkbox, when
+   selecting), since it is what a row is looked up by; Division and Action let
+   go and scroll with the rest. `left`/`right: auto` keeps a header cell sticky
+   to the top while dropping the sideways hold, and the layer goes back to an
+   ordinary cell's -- left on the pinned one, a cell later in the row would
+   paint over the frozen columns as it slid under them. After the rules above,
+   so these win at the same specificity. */
+@media (max-width: 640px) {
+  .table__pin--division,
+  .table--pinned-select .table__pin--division { left: auto; z-index: 0; }
+  .table__pin--grn { left: 0; }
+  .table--pinned-select .table__pin--grn { left: var(--select-pin-w); }
+  .table__pin--action { right: auto; z-index: 0; }
+  .table th.table__pin--division,
+  .table th.table__pin--action { z-index: 2; }
 }
 .table tbody tr:nth-child(even) .table__pin { background-color: var(--table-bg-alt); }
 .table tbody tr:hover .table__pin { background-color: var(--table-bg-hover); }
@@ -1828,6 +3422,11 @@ select.stage-filter { width: auto; min-width: 150px; }
 .tick input:disabled, .tick:has(input:disabled) { cursor: progress; opacity: 0.6; }
 .tick__text { font-size: 12px; font-weight: 650; color: var(--muted); }
 .tick input:checked + .tick__text { color: var(--brand-700); }
+/* The CSD steps switch in a configuration screen's page head, beside New
+   branch. .page__actions sits its controls on their bottom edge, which suits a
+   picker with a caption over it; a bare tick box there would hang below the
+   button's text, so it is centred on the button instead. */
+.page__actions > .tick { align-self: center; }
 
 /* A branch that is in scope, marked the way the row being edited is: it is the
    row currently doing something to the rest of the app. */
@@ -1866,6 +3465,22 @@ select.stage-filter { width: auto; min-width: 150px; }
 .table__num { text-align: center; font-variant-numeric: tabular-nums; }
 .table__mono { font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; font-size: 12.5px; }
 .table__sub { color: var(--muted); font-size: 11.5px; }
+
+/* --- editable cheque details (see ChequeDetailsDialog in ResultsTable.jsx)
+
+   The Cheque No cell on the Accounts GRN view: the number and, for an account
+   holding Edit cheque details, the pencil that opens the dialog -- on one line,
+   with the "Was ..." history lines under them. */
+.cheque-cell { display: flex; align-items: center; gap: 6px; }
+/* A row-scale icon button. .icon-btn is 34px, built for the toolbar, and that
+   is too tall for a row -- a column of them would add a third to every row's
+   height. */
+.icon-btn--row { width: 24px; height: 24px; }
+/* The dialog's Earlier values list: one entry per edit, each set off by a rule
+   down its left as .table__prior is -- it is the GRN's past, not a field to
+   fill in. */
+.cheque-history { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: 12.5px; }
+.cheque-history li { padding-left: 8px; border-left: 2px solid var(--line, var(--border-strong)); }
 
 /* --- Send to CSD
 
@@ -2002,6 +3617,30 @@ select.stage-filter { width: auto; min-width: 150px; }
   box-shadow: none;
 }
 .csd--take-back:hover:not(:disabled) .csd__icon { transform: none; }
+/* On the Accounts table the take-back stands alone in its cell, so it keeps an
+   outline at rest -- without one it reads as a label, not a button. */
+.csd--recall {
+  border-color: var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+}
+
+/* The administrator's delete, on a handover CSD have ruled on. Tinted at rest
+   rather than only on hover, unlike .csd--take-back above: a take-back is a
+   move that can be made again, and this one cannot be undone. */
+.csd--delete {
+  border-color: var(--danger-line);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.csd--delete:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
+  transform: none;
+  box-shadow: none;
+}
+.csd--delete:hover:not(:disabled) .csd__icon { transform: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .csd, .csd__icon { transition: none; }
@@ -2023,29 +3662,74 @@ select.stage-filter { width: auto; min-width: 150px; }
 }
 .pill--sent { background: var(--ok-soft); color: var(--ok); }
 .pill--unsent { background: rgba(128, 128, 128, 0.14); color: var(--muted); }
-/* A match whose bill number or vendor spelling did not agree. The review blue,
-   not the danger red: the GRN did reach accounts, something just needs reading. */
+/* A match whose bill number did not agree. The review blue, not the danger
+   red: the GRN did reach accounts, something just needs reading. */
 .pill--diff { background: var(--st-review-soft); color: var(--st-review); }
+/* Not Integrated, in the Pending GRNs at BPAD view's Remarks: a bill BPAD says
+   Accounts has that the Vendor Ageing report does not. The danger red of the
+   Not Integrated in Accounts card (.stat--gap), so the remark and the card
+   counting the same bills read as one thing. */
+.pill--gap { background: var(--danger-soft); color: var(--danger); }
 
 /* The reconciliation bucket a row is in, on the Total GRNS tab -- the one tab
    whose rows are not all of a kind. Same two tones as the Pending and Valid
    stat cards, so a row and the card counting it agree on colour. Two states
-   only: a match that differs on a bill number or a vendor spelling reads as
-   moved to accounts like any other, and .pill--diff above is the CSD screen's. */
+   only: a match that differs on a bill number reads as moved to accounts like
+   any other, and .pill--diff above is the CSD screen's. */
 .pill--pending { background: var(--st-pending-soft); color: var(--st-pending); }
 .pill--valid { background: var(--st-matched-soft); color: var(--st-matched); }
 
-/* The four CSD stages, on the same rungs their cards take, so a row and the
-   card counting it are recognisably the same colour. */
+/* The CSD stages, on the same rungs their cards take, so a row and the card
+   counting it are recognisably the same colour. Moved to accounts has no card
+   of its own (see STAGES in pages/Csd.jsx) but still needs a pill colour for
+   the Status column -- the brand orange, so it reads as a resolution like
+   Approved and Rejected without being mistaken for either verdict. */
 .pill--queued { background: var(--warn-soft); color: var(--warn); }
 .pill--received { background: var(--info-soft); color: var(--info); }
 .pill--approved { background: var(--ok-soft); color: var(--ok); }
 .pill--rejected { background: var(--danger-soft); color: var(--danger); }
+.pill--moved_to_accounts { background: var(--brand-100); color: var(--brand-700); }
 
 /* Remarks is a sentence, and the table is nowrap by default. Only this one
    cell is allowed to break, and it is capped so a long note cannot stretch the
    column past the amounts either side of it. */
-.table__wrap { white-space: normal; max-width: 260px; margin-top: 3px; }
+/* overflow-wrap, or a long word never wraps at all: `white-space: normal`
+   only permits breaks at spaces, so a fifty-character remark typed without one
+   -- which is what a hurried note looks like -- renders as a single line that
+   pushes straight through the cap above and out over the columns beside it.
+   It also defeats the line clamp below, since one line is never taller than
+   one line, leaving text cut off sideways with no Read more offered for it. */
+.table__wrap { white-space: normal; max-width: 260px; margin-top: 3px; overflow-wrap: anywhere; }
+
+/* "CSD turned this down once already", under the Status pill. Set off from the
+   row's own state by a rule down its left rather than by colour: it is a fact
+   about the GRN's past, not a verdict on where it is now, and giving it the
+   rejected red would read as a rejection standing against the row. */
+.table__prior {
+  margin-top: 4px;
+  padding-left: 8px;
+  border-left: 2px solid var(--line);
+}
+.table__prior-tag { color: var(--danger); font-weight: 600; }
+
+/* Read more / Read less, at the end of a shortened remark. A button, because
+   it acts on the page rather than going anywhere -- but it sits inside a
+   sentence, so it is drawn as the link it reads as rather than as a control
+   with a box of its own. Inline, so it follows the ellipsis in the run of the
+   text rather than dropping to a line of its own. */
+.table__more {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--brand);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.table__more:hover { color: var(--brand-700); }
+.table__more:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 2px; }
 
 /* --- pager */
 .pager { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; padding: 14px 2px; color: var(--muted); font-size: 13px; }
@@ -2062,10 +3746,113 @@ select.pager__size-input { width: auto; padding: 6px 8px 6px 10px; font-size: 13
    Motion
    ========================================================================== */
 
-.page-transition { animation: page-in 0.26s ease both; }
-@keyframes page-in {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: none; }
+/* The page arrives in order: each top-level block rises a beat after the one
+   above it, so the eye is led from the head row down to the table.
+
+   `backwards`, not `both`, on everything that also moves on hover. A fill that
+   outlives the animation keeps holding `transform`, and an animated value beats
+   an ordinary declaration -- it would silently cancel the stat cards' lift. */
+.page-transition { animation: page-in 0.35s ease both; }
+.page-transition > * { animation: rise 0.55s var(--ease-out) backwards; }
+.page-transition > :nth-child(2) { animation-delay: 0.05s; }
+.page-transition > :nth-child(3) { animation-delay: 0.10s; }
+.page-transition > :nth-child(4) { animation-delay: 0.15s; }
+.page-transition > :nth-child(5) { animation-delay: 0.20s; }
+.page-transition > :nth-child(n + 6) { animation-delay: 0.25s; }
+
+.cards > .stat { animation: rise 0.6s var(--ease-out) backwards; }
+.cards > .stat:nth-child(2) { animation-delay: 0.06s; }
+.cards > .stat:nth-child(3) { animation-delay: 0.12s; }
+.cards > .stat:nth-child(4) { animation-delay: 0.18s; }
+.cards > .stat:nth-child(5) { animation-delay: 0.24s; }
+.cards > .stat:nth-child(6) { animation-delay: 0.30s; }
+.cards > .stat:nth-child(n + 7) { animation-delay: 0.36s; }
+
+/* Rows fade in down the first screenful. Opacity only: a transform on a row
+   would briefly make it the containing block for its sticky pinned cells. */
+.table tbody tr { animation: fade-in 0.4s ease backwards; }
+.table tbody tr:nth-child(2) { animation-delay: 0.02s; }
+.table tbody tr:nth-child(3) { animation-delay: 0.04s; }
+.table tbody tr:nth-child(4) { animation-delay: 0.06s; }
+.table tbody tr:nth-child(5) { animation-delay: 0.08s; }
+.table tbody tr:nth-child(6) { animation-delay: 0.10s; }
+.table tbody tr:nth-child(7) { animation-delay: 0.12s; }
+.table tbody tr:nth-child(8) { animation-delay: 0.14s; }
+.table tbody tr:nth-child(9) { animation-delay: 0.16s; }
+.table tbody tr:nth-child(10) { animation-delay: 0.18s; }
+.table tbody tr:nth-child(n + 11) { animation-delay: 0.2s; }
+
+/* The rail's links slide in once, when the shell mounts. They are keyed by
+   route, so navigating does not replay it. */
+.sidenav .nav-item { animation: slide-in 0.5s var(--ease-out) backwards; }
+.nav-group__list .nav-item:nth-child(2) { animation-delay: 0.04s; }
+.nav-group__list .nav-item:nth-child(3) { animation-delay: 0.08s; }
+.nav-group__list .nav-item:nth-child(4) { animation-delay: 0.12s; }
+.nav-group__list .nav-item:nth-child(5) { animation-delay: 0.16s; }
+.nav-group__list .nav-item:nth-child(6) { animation-delay: 0.20s; }
+.nav-group__list .nav-item:nth-child(7) { animation-delay: 0.24s; }
+.nav-group__list .nav-item:nth-child(n + 8) { animation-delay: 0.28s; }
+.sidenav__loose .nav-item { animation-delay: 0.3s; }
+.sidenav__loose .nav-item:nth-child(n + 2) { animation-delay: 0.34s; }
+
+/* Upload: the target bobs while a file is held over it, and the glyph pops
+   when a workbook lands. */
+.drop--filled .drop__glyph { animation: pop 0.5s var(--ease-spring) both; }
+.drop--over .drop__glyph { animation: bob 0.9s ease-in-out infinite; }
+.readydots--1 i:first-child, .readydots--2 i { animation: pop 0.45s var(--ease-spring) both; }
+
+.view-radios__option { transition: background-color 0.25s ease, color 0.25s ease; }
+.choice input:checked { animation: pop 0.35s var(--ease-spring); }
+
+/* The theme switch. theme.js wraps the change in a view transition and grows
+   the new theme out of the toggle as a circle; these turn off the browser's
+   default cross-fade so only that reveal plays. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+/* The angle the login panel's border light travels round. Registered so the
+   browser can interpolate it: an unregistered custom property only flips
+   between keyframes. */
+@property --spin {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@keyframes page-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes rise { from { opacity: 0; transform: translateY(14px); } }
+@keyframes rise-left { from { opacity: 0; transform: translateX(-28px); } }
+@keyframes slide-in { from { opacity: 0; transform: translateX(-10px); } }
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes title-in { from { opacity: 0; transform: translateY(6px); filter: blur(4px); } }
+@keyframes alert-in { from { opacity: 0; transform: translateY(-6px); } }
+@keyframes marker-in { from { opacity: 0; transform: scaleY(0); } }
+@keyframes toggle-spin { from { opacity: 0; transform: rotate(-120deg) scale(0.4); } }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes orbit { to { --spin: 360deg; } }
+@keyframes gradient-pan { to { background-position: 100% center; } }
+/* The tile is 200% wide and its ends are transparent, so moving it exactly one
+   tile width loops without a seam. */
+@keyframes hairline { from { background-position: 0 0; } to { background-position: 200% 0; } }
+@keyframes breathe {
+  0%, 100% { opacity: 0.75; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.08); }
+}
+@keyframes key-glow {
+  0%, 100% { opacity: 0.95; }
+  50% { opacity: 0.5; }
+}
+@keyframes bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+}
+@keyframes pop {
+  0% { transform: scale(0.6); }
+  60% { transform: scale(1.14); }
+  100% { transform: scale(1); }
 }
 
 /* The scene keeps its geometry when motion is turned down - only the movement
@@ -2089,6 +3876,13 @@ select.pager__size-input { width: auto; padding: 6px 8px 6px 10px; font-size: 13
   border: 1px solid var(--info-line);
 }
 .alert--info strong { color: var(--text); }
+
+/* An alert with a dismiss button on its right. The text takes the room and the
+   button keeps its own size, so a long notice wraps against the button rather
+   than pushing it off the end. */
+.alert--dismiss { display: flex; align-items: flex-start; gap: 12px; }
+.alert--dismiss > span { flex: 1; }
+.alert--dismiss > .icon-btn { flex: none; margin-top: -2px; }
 
 /* --- day counts in the table ---------------------------------------------- */
 
@@ -2260,9 +4054,10 @@ select.spans__select { width: auto; min-width: 150px; }
      transform, so this resolves against the viewport. */
   position: fixed;
   inset: 0;
-  background: rgba(8, 5, 3, 0.55);
-  backdrop-filter: blur(2px);
-  animation: sheet-fade 0.18s ease;
+  background: var(--scrim);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  animation: sheet-fade 0.25s ease;
 }
 
 /* The same slab every other panel in the app is: a lit chamfer, an extruded
@@ -2282,8 +4077,8 @@ select.spans__select { width: auto; min-width: 150px; }
   background-color: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
-  box-shadow: var(--lip), 0 var(--edge-h) 0 -1px var(--edge), 0 26px 70px rgba(0, 0, 0, 0.5);
-  animation: sheet-in 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow: var(--lip), var(--shadow-3);
+  animation: sheet-in 0.42s var(--ease-out);
 }
 .sheet__panel--narrow { width: min(440px, 100%); }
 
@@ -2370,8 +4165,8 @@ select.spans__select { width: auto; min-width: 150px; }
    edge it came from, and scaling up from just under full size reads as the
    panel coming forward off the page. */
 @keyframes sheet-in {
-  from { transform: scale(0.97) translateY(8px); opacity: 0; }
-  to { transform: none; opacity: 1; }
+  from { transform: translateY(18px) scale(0.95); opacity: 0; filter: blur(4px); }
+  to { transform: none; opacity: 1; filter: none; }
 }
 @keyframes sheet-fade {
   from { opacity: 0; }
@@ -2385,6 +4180,21 @@ select.spans__select { width: auto; min-width: 150px; }
 /* --- the tick list -------------------------------------------------------- */
 
 .choices { display: grid; gap: 8px; }
+
+/* A run of choices under the heading they share -- the Screen access boxes,
+   grouped as Hospitals, OP Pharmacy and the rest. The heading is set in the
+   type the card groups' own are on the results pages (.card-group__title), so
+   a heading over a set of things looks like one wherever it stands. */
+.choices-group + .choices-group { margin-top: 14px; }
+.choices-group__label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
 
 /* A whole row is the target, not a 13px box: these are read as a list of
    things this account can do, and each entry carries a line of explanation
@@ -2481,3 +4291,573 @@ select.spans__select { width: auto; min-width: 150px; }
   .sheet__head, .sheet__body, .sheet__foot { padding-left: 18px; padding-right: 18px; }
 }
 
+/* --- a second dropdown in the rail ----------------------------------------- */
+
+/* Where one group's links end and the next group's caption begins. The gap is
+   the whole separation -- no rule -- because both captions already read as
+   headings. */
+.sidenav .nav-group__items + .nav-group { margin-top: 10px; }
+
+/* --- sub-menus inside a dropdown ------------------------------------------- */
+
+/* GRN Reco's links are split in two -- Hospitals and OP Pharmacy -- and each
+   half opens and shuts on its own. The heading is set like a link, with an
+   icon, rather than like the group's caption: it is a row of the list one
+   level down, and a second line of small capitals would read as a third
+   dropdown. Scoped to .sidenav for the same reason .nav-group is -- to outweigh
+   the global button hover. */
+.sidenav .nav-sub {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: var(--r);
+  background: transparent;
+  box-shadow: none;
+  color: var(--rail-text);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease;
+  animation: slide-in 0.5s var(--ease-out) backwards;
+}
+.sidenav .nav-sub:hover { background: var(--rail-hover); border-color: transparent; color: var(--rail-strong); }
+.sidenav .nav-sub:focus-visible { outline: none; color: var(--rail-strong); box-shadow: var(--ring); }
+.nav-sub svg { flex: none; opacity: 0.9; transition: color 0.2s ease; }
+.nav-sub__label { overflow: hidden; text-overflow: ellipsis; }
+.sidenav .nav-sub .nav-sub__caret {
+  margin-left: auto;
+  opacity: 0.7;
+  transition: transform 0.32s var(--ease-spring);
+}
+.sidenav .nav-sub.is-open .nav-sub__caret { transform: rotate(180deg); }
+/* The sub-menu the open screen is in, shut or not. */
+.sidenav .nav-sub.is-current { color: var(--rail-strong); }
+.sidenav .nav-sub.is-current > svg:first-child { color: var(--brand); opacity: 1; }
+
+/* The same 0fr-to-1fr reveal as the group's own panel, nested inside it. */
+.nav-sub__items {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.34s var(--ease-out), opacity 0.24s ease;
+  opacity: 0;
+}
+.nav-sub.is-open + .nav-sub__items { grid-template-rows: 1fr; opacity: 1; }
+.nav-sub__list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-height: 0;
+  /* Opened on both sides for the active marker, as .nav-group__list is. */
+  overflow: hidden;
+  margin: 0 -12px;
+  padding: 0 12px;
+}
+/* A sub-menu's links stand in from its heading, under a rule dropped from the
+   centre of the heading's icon. The inset is the link's own padding, not the
+   list's, so a row still spans the rail and its active marker still sits on
+   the rail's edge. */
+.nav-sub__list::before {
+  content: "";
+  position: absolute;
+  left: 32px;
+  top: 2px;
+  bottom: 6px;
+  width: 1px;
+  background: var(--rail-line);
+}
+.nav-sub__list .nav-item { padding-left: 34px; }
+
+@media (min-width: 941px) {
+  /* The icons-only rail keeps a sub-menu's heading, as its icon: it is all
+     that tells one half's glyphs from the other's -- they are the same four --
+     and it is still the control that opens and shuts them. Tinted so it reads
+     as the heading of the icons under it rather than as one more of them. The
+     links lose their inset through .app-shell.collapsed .nav-item, above. */
+  .app-shell.collapsed .nav-sub {
+    justify-content: center;
+    padding: 11px 0;
+    background: var(--rail-hover);
+    color: var(--rail-strong);
+  }
+  .app-shell.collapsed .nav-sub__label,
+  .app-shell.collapsed .nav-sub__caret,
+  .app-shell.collapsed .nav-sub__list::before { display: none; }
+}
+
+/* ==========================================================================
+   HIS vs FOCUS Reco (pages/MsmeReco.jsx)
+   ========================================================================== */
+
+.msme-upload { margin-bottom: 22px; }
+
+/* Two slots rather than the GRN upload's four, so two across at every width
+   the four-across grid would have allowed, and one on a phone. Its own media
+   rule because a later single-class rule would otherwise outrank .drops' own
+   narrow-screen one. */
+.drops--two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 680px) { .drops--two { grid-template-columns: minmax(0, 1fr); } }
+
+/* The line over the table: the latest reco, and what it read. */
+.msme-runbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-bottom: 18px;
+}
+.msme-runbar__meta { color: var(--muted); font-size: 12.5px; }
+
+/* Mismatches by field: a chip per compared field, with its count. Pressing
+   one narrows the table to the vendors that disagree on it. Scoped under the
+   row so it outranks the global button rules, hover included. */
+.msme-fields {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: -6px 0 18px;
+}
+.msme-fields__label {
+  margin-right: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.msme-fields .msme-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--surface-3);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: none;
+}
+.msme-fields .msme-chip:hover:not(:disabled) { border-color: var(--danger-line); background: var(--surface-3); color: var(--danger); }
+.msme-fields .msme-chip.is-active,
+.msme-fields .msme-chip.is-active:hover:not(:disabled) {
+  border-color: var(--danger-line);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.msme-fields .msme-chip:disabled { opacity: 0.45; cursor: default; }
+.msme-chip__n { font-weight: 700; font-variant-numeric: tabular-nums; }
+
+.msme-legend { margin: 0; color: var(--muted); font-size: 12.5px; }
+.msme-legend strong { color: var(--text-2); font-weight: 650; }
+
+/* --- the table, laid out like its Excel export
+   The export's columns and two header rows -- a band naming each field over
+   its HIS and FOCUS columns -- in the app's own header, the same one every
+   other table and the Turnaround tab's grouped band wear, in either theme.
+   Besides the layout it adds gridlines and a flag the plain export does not
+   carry: a value that disagrees with its pair in pale red with bold dark-red
+   type. The dark theme takes its own danger tokens for the flag. */
+.msme-table {
+  --xl-flag-bg: var(--danger-soft);
+  --xl-flag-ink: var(--danger);
+}
+[data-theme="light"] .msme-table {
+  --xl-flag-bg: #fde2e1;
+  --xl-flag-ink: #9b1c1c;
+}
+
+/* The columns that belong to no field span both header rows; seated at the
+   foot of the pair, level with the column labels beside them. */
+.table.msme-table th.msme-table__lead { vertical-align: middle; }
+.table.msme-table th.msme-table__side { min-width: 120px; white-space: normal; line-height: 1.35; }
+.table.msme-table th.msme-table__remarks { min-width: 240px; }
+/* The rule .table__group draws between two bands, drawn on every band --
+   the first one follows Status, not another band -- and carried down through
+   the column labels to where each pair begins. */
+.table.msme-table th.msme-table__band,
+.table.msme-table th.msme-table__side:not(.msme-table__side--acc) { border-left: 1px solid var(--border-strong); text-align: center; }
+
+/* Gridlines on every cell, as the sheet has them, with a heavier rule where
+   one field's pair ends and the next begins. */
+.table.msme-table td { border-right: 1px solid var(--border); }
+.table.msme-table td.msme-cell:not(.msme-cell--acc) { border-left: 1px solid var(--border-strong); }
+
+/* Names wrap; codes and numbers stay on one line. */
+.table.msme-table td.msme-cell--wide {
+  min-width: 180px;
+  max-width: 260px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* A value that disagrees with its pair. Its own fill, so a hovered or banded
+   row does not wash it out. */
+.table.msme-table td.is-flagged {
+  background-color: var(--xl-flag-bg);
+  color: var(--xl-flag-ink);
+  font-weight: 700;
+}
+
+/* --- what stays put when the table scrolls sideways
+   Vendor Code, Status and the Vendor Name pair hold the left edge; everything
+   else travels under them. Warehouse, between Code and Status, slides under
+   too -- pinning it as well would spend another column of a laptop screen on
+   something nobody scrolls back to find.
+
+   A sticky `left` is a fixed offset, not "after the previous pinned cell", so
+   each of these columns is held to a fixed width and each offset is the sum of
+   the widths before it (border-box, so padding and gridlines are inside them).
+   The header's pinned cells come from the same rules, the Vendor Name band
+   included, and .table__pin supplies the rest: the stacking, and opaque fills
+   that follow the row's banding and hover. */
+.msme-table {
+  --pin-code-w: 130px;
+  --pin-status-w: 130px;
+  --pin-name-w: 200px;
+}
+.table.msme-table th.msme-pin--code,
+.table.msme-table td.msme-pin--code {
+  left: 0;
+  width: var(--pin-code-w);
+  min-width: var(--pin-code-w);
+  max-width: var(--pin-code-w);
+}
+.table.msme-table th.msme-pin--status,
+.table.msme-table td.msme-pin--status {
+  left: var(--pin-code-w);
+  width: var(--pin-status-w);
+  min-width: var(--pin-status-w);
+  max-width: var(--pin-status-w);
+}
+.table.msme-table th.msme-pin--band { left: calc(var(--pin-code-w) + var(--pin-status-w)); }
+.table.msme-table th.msme-pin--his-name,
+.table.msme-table td.msme-pin--his-name {
+  left: calc(var(--pin-code-w) + var(--pin-status-w));
+  width: var(--pin-name-w);
+  min-width: var(--pin-name-w);
+  max-width: var(--pin-name-w);
+}
+.table.msme-table th.msme-pin--acc-name,
+.table.msme-table td.msme-pin--acc-name {
+  left: calc(var(--pin-code-w) + var(--pin-status-w) + var(--pin-name-w));
+  width: var(--pin-name-w);
+  min-width: var(--pin-name-w);
+  max-width: var(--pin-name-w);
+  /* The seam between what is held and what is moving. */
+  border-right: 1px solid var(--border-strong);
+}
+/* A flagged name while pinned: the flag laid over the row's own opaque fill,
+   since the dark theme's flag is translucent and the columns scrolling under
+   it would show through. Specific enough to beat .table__pin's banding and
+   hover fills. */
+.table.msme-table tbody td.table__pin.is-flagged {
+  background-color: var(--table-bg);
+  background-image: linear-gradient(var(--xl-flag-bg), var(--xl-flag-bg));
+}
+/* Four held columns are 660px; below a wide window that is most of the table,
+   so the name pair lets go and only Vendor Code and Status stay. `left: auto`
+   keeps the header cells sticky to the top while dropping the sideways hold,
+   and each cell's layer goes back to an ordinary one's (a group band's, for
+   the band) -- left on the pinned one, the names, later in the row, would
+   paint over Code and Status as they slid under them. */
+@media (max-width: 1280px) {
+  .table.msme-table th.msme-pin--band,
+  .table.msme-table th.msme-pin--his-name,
+  .table.msme-table td.msme-pin--his-name,
+  .table.msme-table th.msme-pin--acc-name,
+  .table.msme-table td.msme-pin--acc-name { left: auto; }
+  .table.msme-table td.msme-pin--his-name,
+  .table.msme-table td.msme-pin--acc-name { z-index: 0; }
+  .table.msme-table th.msme-pin--his-name,
+  .table.msme-table th.msme-pin--acc-name { z-index: 2; }
+  .table.msme-table th.msme-pin--band { z-index: 3; }
+}
+/* And on a phone, Status lets go too: Vendor Code and Status together are
+   260px, most of the screen. The code is what a row is read by. */
+@media (max-width: 640px) {
+  .table.msme-table th.msme-pin--status,
+  .table.msme-table td.msme-pin--status { left: auto; }
+  .table.msme-table td.msme-pin--status { z-index: 0; }
+  .table.msme-table th.msme-pin--status { z-index: 2; }
+}
+
+.msme-table .msme-remarks {
+  min-width: 240px;
+  max-width: 380px;
+  white-space: normal;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+/* ==========================================================================
+   Vendor Master (pages/VendorMaster.jsx)
+   The run line and cards are the HIS vs FOCUS Reco's own; only the table is
+   new.
+   ========================================================================== */
+
+/* Every column of the vendor master, headed with its own names. Gridlines as
+   the sheet has them; a long value (an address, a bank's full name) wraps
+   rather than widening its column to the length of the longest one. */
+.table.vm-table td { border-right: 1px solid var(--border); }
+.table.vm-table td.vm-cell--long {
+  min-width: 220px;
+  max-width: 340px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* The Address column: the address, three lines at most on the row (the
+   popup Edit opens holds the rest), with its Edit and Print buttons under it. */
+.table.vm-table td.vm-address { min-width: 240px; max-width: 320px; white-space: normal; }
+.vm-address__text {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.vm-address__actions { display: flex; gap: 6px; margin-top: 6px; }
+
+/* A row opened by Edit (the Action column, pinned to the right edge -- see
+   .table__pin--action): each value in a box of its own, saved together by
+   Save. Twenty boxes at once, so at rest they take the ordinary field border
+   and only the one being typed into is marked in the brand -- as
+   .cell-date__input--bulk, for the same reason. The row itself is marked by
+   tr.is-editing. */
+.vm-input {
+  display: block;
+  width: 100%;
+  min-width: 140px;
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-weight: 400;
+}
+[data-theme="light"] .vm-input { background: #fff; }
+.vm-input:focus { outline: none; border-color: var(--brand); box-shadow: var(--ring); }
+.vm-input:disabled { opacity: 0.55; cursor: progress; }
+textarea.vm-input { min-height: 66px; resize: vertical; white-space: pre-wrap; }
+/* What the HIS file says, under a value typed over it ("HIS: ...") -- in the
+   open row a button that puts it back in the box. */
+.vm-his {
+  display: block;
+  margin-top: 4px;
+  font-size: 11.5px;
+  text-align: left;
+  white-space: nowrap;
+}
+/* On one line, as the value above it is -- except where the value wraps too:
+   a long cell (one of the two values past LONG_CELL in VendorMaster.jsx), the
+   held VENDOR_NAME, and the Address. */
+.table.vm-table td.vm-cell--long .vm-his,
+.table.vm-table td.vm-pin--name .vm-his,
+.table.vm-table td.vm-address .vm-his {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* As a button it stays a line of text: none of a button's lip or hover fill. */
+button.vm-his { box-shadow: none; }
+button.vm-his:hover:not(:disabled) { background: none; }
+/* Save and Cancel, side by side in the Action column. */
+.vm-actions { display: flex; gap: 6px; }
+
+/* VENDOR_CODE and VENDOR_NAME hold the left edge; the rest travels under them.
+   Fixed widths, because a sticky `left` is a fixed offset -- see the
+   msme-pin rules above for the same arrangement. */
+.vm-table {
+  --pin-code-w: 130px;
+  --pin-name-w: 240px;
+  /* The Action cell at the right edge while Save and Cancel show -- not a set
+     width, only the room a box asks for beside it (scroll-margin below). */
+  --pin-action-w: 170px;
+}
+.table.vm-table th.vm-pin--code,
+.table.vm-table td.vm-pin--code {
+  left: 0;
+  width: var(--pin-code-w);
+  min-width: var(--pin-code-w);
+  max-width: var(--pin-code-w);
+}
+.table.vm-table th.vm-pin--name,
+.table.vm-table td.vm-pin--name {
+  left: var(--pin-code-w);
+  width: var(--pin-name-w);
+  min-width: var(--pin-name-w);
+  max-width: var(--pin-name-w);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  /* The seam between what is held and what is moving. */
+  border-right: 1px solid var(--border-strong);
+}
+/* On a narrow window two held columns are most of the table, so the name lets
+   go and only the code stays -- on an ordinary cell's layer, so it slides under
+   the code rather than over it. */
+@media (max-width: 900px) {
+  .table.vm-table th.vm-pin--name,
+  .table.vm-table td.vm-pin--name { left: auto; }
+  .table.vm-table td.vm-pin--name { z-index: 0; }
+  .table.vm-table th.vm-pin--name { z-index: 2; }
+}
+
+/* In a row opened by Edit, Tab scrolls the next box only as far as the
+   scroller's edge -- which the held columns cover: VENDOR_CODE and
+   VENDOR_NAME on the left, Action on the right. Each moving control asks for
+   that much room, so the one being typed into is never under them; the sticky
+   header likewise. Only the moving cells: a held control is in view wherever
+   the table stands. The two narrower widths let go of the name, then of
+   Action, as the pin rules above do. Chrome passes over the left margin on
+   Shift+Tab, counting a box under a sticky cell as in view; keepClearOfPins
+   in VendorMaster.jsx makes up for that. */
+.table.vm-table tr.is-editing td:not(.table__pin) :is(.vm-input, select, button) {
+  scroll-margin-left: calc(var(--pin-code-w) + var(--pin-name-w));
+  scroll-margin-right: var(--pin-action-w);
+  scroll-margin-top: 48px;
+}
+@media (max-width: 900px) {
+  .table.vm-table tr.is-editing td:not(.table__pin) :is(.vm-input, select, button),
+  .table.vm-table tr.is-editing td.vm-pin--name :is(.vm-input, select, button) {
+    scroll-margin-left: var(--pin-code-w);
+    scroll-margin-right: var(--pin-action-w);
+  }
+}
+@media (max-width: 640px) {
+  .table.vm-table tr.is-editing td:not(.table__pin) :is(.vm-input, select, button),
+  .table.vm-table tr.is-editing td.vm-pin--name :is(.vm-input, select, button) { scroll-margin-right: 0; }
+}
+
+
+/* ==========================================================================
+   Documentation (pages/Documentation.jsx)
+   The contents down the left, held in view while the sections scroll past;
+   each section a panel of the same glass as every other screen's.
+   ========================================================================== */
+
+.docs {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+/* Held under the top bar, and scrolled on its own once the contents run
+   longer than the window, so its foot is never out of reach. */
+.docs__toc {
+  position: sticky;
+  top: calc(var(--topbar-h) + 16px);
+  max-height: calc(100vh - var(--topbar-h) - 32px);
+  overflow-y: auto;
+  padding: 14px 10px;
+  background-color: var(--surface);
+  background-image: var(--face);
+  background-repeat: no-repeat;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--lip), var(--shadow-2);
+}
+.docs__toc-group + .docs__toc-group { margin-top: 14px; }
+.docs__toc-label {
+  padding: 0 10px 5px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.docs__toc-link {
+  display: block;
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  color: var(--text-2);
+  font-size: 13px;
+  text-decoration: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.docs__toc-link:hover { background: var(--surface-3); color: var(--text); }
+.docs__toc-link.is-active { background: var(--brand-50); color: var(--brand-700); font-weight: 600; }
+
+.docs__body { display: grid; gap: 18px; min-width: 0; }
+/* Landed on from the contents or an address: its head clear of the top bar. */
+.docs__section { scroll-margin-top: calc(var(--topbar-h) + 16px); }
+
+.docs__head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.docs__where {
+  margin-bottom: 3px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.docs__title { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; }
+.docs__lead { margin: 10px 0 0; max-width: 92ch; color: var(--text-2); font-size: 13.5px; line-height: 1.6; }
+
+/* A screen this account does not hold: said once, under the lead, in the
+   work-outstanding amber rather than an error's red. */
+.docs__access {
+  margin: 14px 0 0;
+  padding: 9px 13px;
+  border: 1px solid var(--warn-line);
+  border-radius: var(--r-sm);
+  background: var(--warn-soft);
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+
+.docs__h { margin: 24px 0 8px; color: var(--text); font-size: 14px; font-weight: 700; }
+.docs__p,
+.docs__steps,
+.docs__list { margin: 8px 0; max-width: 100ch; color: var(--text-2); font-size: 13px; line-height: 1.6; }
+.docs__p--quiet { color: var(--muted); font-size: 12.5px; }
+.docs__steps,
+.docs__list { padding-left: 22px; }
+.docs__steps li + li,
+.docs__list li + li { margin-top: 4px; }
+.docs__note {
+  margin: 14px 0;
+  max-width: 100ch;
+  padding: 10px 14px;
+  border-left: 3px solid var(--brand);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  background: var(--brand-50);
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.docs strong { color: var(--text); font-weight: 650; }
+
+.docs__table { margin: 16px 0; }
+.docs__table-title { margin-bottom: 4px; color: var(--text); font-size: 13px; font-weight: 700; }
+/* A panel inside a panel: the table keeps its frame but not a second shadow. */
+.docs .table-wrap { box-shadow: none; }
+/* Sentences, not figures: the cells wrap, which the app's tables do not. */
+.table.docs-table { white-space: normal; }
+.table.docs-table td { line-height: 1.5; }
+.table.docs-table td.docs-table__key { min-width: 150px; max-width: 320px; color: var(--text); font-weight: 600; }
+/* No row of this table is a row of work, so no row takes the hover bar. */
+.table.docs-table tbody tr:hover { box-shadow: none; }
+
+/* Narrower than a laptop with the rail open: the contents go above the
+   sections, laid out across rather than down. */
+@media (max-width: 1100px) {
+  .docs { grid-template-columns: minmax(0, 1fr); }
+  .docs__toc {
+    position: static;
+    max-height: none;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: 10px 16px;
+  }
+  .docs__toc-group + .docs__toc-group { margin-top: 0; }
+}
+@media (max-width: 640px) {
+  .table.docs-table td.docs-table__key { min-width: 110px; }
+}
